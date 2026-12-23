@@ -26,8 +26,18 @@ func refresh(xp: XPManager) -> void:
 	_streak.text = "Серия %d · ×%.1f" % [xp.streak, XPManager.streak_multiplier(xp.streak)]
 
 
+## Итог блица вместо награды за последний ход.
+func show_total(amount: int) -> void:
+	if amount > 0:
+		_show_toast("+%d за партию" % amount)
+
+
 func _on_gained(amount: int, reason: String) -> void:
-	_toast.text = "+%d · %s" % [amount, reason]
+	_show_toast("+%d · %s" % [amount, reason])
+
+
+func _show_toast(text: String) -> void:
+	_toast.text = text
 	_toast.modulate.a = 1.0
 	if _fade != null:
 		_fade.kill()

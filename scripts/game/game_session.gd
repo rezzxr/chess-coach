@@ -13,6 +13,8 @@ var reviews: Dictionary[int, MoveReview] = {}
 ## Все разборы ходов ученика, включая взятые назад: уроки строятся и по ним.
 var hero_history: Array[MoveReview] = []
 var resigned: bool = false
+## Чей флажок упал: 0 — белых, 1 — чёрных, -1 — время не вышло.
+var flagged: int = -1
 var reviewed: bool = false
 
 
@@ -57,6 +59,7 @@ func rewind(at_ply: int) -> void:
 		if key > at_ply:
 			analyses.erase(key)
 	resigned = false
+	flagged = -1
 
 
 ## Позиция после count полуходов, вместе с историей повторений.
@@ -82,12 +85,16 @@ func last_hero_review() -> MoveReview:
 
 
 func is_over() -> bool:
-	return resigned or position.outcome() != ChessRules.Outcome.ONGOING
+	return resigned or flagged >= 0 or position.outcome() != ChessRules.Outcome.ONGOING
 
 
 func result_text() -> String:
 	if resigned:
 		return "Партия сдана"
+	if flagged >= 0:
+		if not _can_win(1 - flagged):
+			return "Время вышло, но матовать нечем. Ничья"
+		return "Твоё время вышло. Победа за rezzxr" if flagged == hero else "Время rezzxr вышло. Победа за тобой"
 	match position.outcome():
 		ChessRules.Outcome.CHECKMATE:
 			return "Мат. Победа за тобой" if position.turn != hero else "Мат. Победа за rezzxr"
@@ -105,12 +112,31 @@ func result_text() -> String:
 func result_code() -> String:
 	if resigned:
 		return "0-1" if hero == ChessRules.WHITE else "1-0"
+	if flagged >= 0:
+		if not _can_win(1 - flagged):
+			return "1/2-1/2"
+		return "0-1" if flagged == ChessRules.WHITE else "1-0"
 	match position.outcome():
 		ChessRules.Outcome.ONGOING:
 			return "*"
 		ChessRules.Outcome.CHECKMATE:
 			return "1-0" if position.turn == ChessRules.BLACK else "0-1"
 	return "1/2-1/2"
+
+
+## Одинокий король не ставит мат: соперник, у которого упал флажок, получает ничью.
+func _can_win(color: int) -> bool:
+	return position.material(color) > 0
+
+
+## Кто проиграл: цвет или -1, если партия идёт либо закончилась вничью.
+func loser() -> int:
+	match result_code():
+		"1-0":
+			return ChessRules.BLACK
+		"0-1":
+			return ChessRules.WHITE
+	return -1
 
 
 func pgn() -> String:

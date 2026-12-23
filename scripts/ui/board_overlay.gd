@@ -17,12 +17,17 @@ func _draw() -> void:
 		_draw_arrow(pair, Palette.THREAT, 0.055, 0.75)
 	for arrow: BoardView.Arrow in board.arrows:
 		_draw_arrow(arrow.squares, arrow.color, arrow.width, 0.92)
+	if board.right_preview.x >= 0 and board.right_preview.x != board.right_preview.y:
+		_draw_arrow(board.right_preview, Palette.NOTE, 0.13, 0.55)
 	for pair: Vector2i in board.user_arrows:
 		if pair.x == pair.y:
 			_draw_ring(pair.x, Palette.NOTE)
 		else:
 			_draw_arrow(pair, Palette.NOTE, 0.13, 0.85)
-	_draw_badge()
+	if board.pinned_badge != null:
+		_draw_badge(board.pinned_badge)
+	for sq: int in board.badges:
+		_draw_badge(board.badges[sq])
 	_draw_promotion()
 	if board.drag_piece != 0:
 		var texture: Texture2D = board.pieces.texture(board.drag_piece)
@@ -68,20 +73,39 @@ func _draw_arrow(pair: Vector2i, color: Color, width: float, alpha: float) -> vo
 	draw_polyline(shape, Color(0.05, 0.07, 0.06, 0.35), 1.0, true)
 
 
-func _draw_badge() -> void:
-	if board.badge_square < 0 or board.badge_text == "":
-		return
-	var rect: Rect2 = board.square_rect(board.badge_square)
-	var radius: float = board.cell * 0.17
+func _draw_badge(badge: BoardView.Badge) -> void:
+	var rect: Rect2 = board.square_rect(badge.square)
+	var radius: float = board.cell * 0.18 * badge.scale
 	var center: Vector2 = rect.position + Vector2(rect.size.x - radius * 0.7, radius * 0.7)
 	center = center.clamp(Vector2(radius, radius), board.size - Vector2(radius, radius))
-	draw_circle(center, radius, board.badge_color, true, -1.0, true)
-	draw_arc(center, radius, 0.0, TAU, 40, Color(0.08, 0.1, 0.09, 0.9), 1.5, true)
+	var ink: Color = Color("141917", badge.alpha)
+	draw_circle(center, radius, Color(Palette.category(badge.category), badge.alpha), true, -1.0, true)
+	draw_arc(center, radius, 0.0, TAU, 40, Color(0.08, 0.1, 0.09, 0.9 * badge.alpha), 1.5, true)
+	match badge.category:
+		RezzxrCoach.Category.BOOK:
+			_draw_book(center, radius, ink)
+		RezzxrCoach.Category.GOOD:
+			draw_polyline(PackedVector2Array([center + Vector2(-0.42, 0.02) * radius, center + Vector2(-0.1, 0.34) * radius,
+					center + Vector2(0.44, -0.32) * radius]), ink, radius * 0.2, true)
+		_:
+			_draw_mark(center, radius, RezzxrCoach.MARKS[badge.category], ink)
+
+
+func _draw_mark(center: Vector2, radius: float, text: String, ink: Color) -> void:
 	var font: Font = board.get_theme_font("bold", "Board")
-	var font_size: int = int(radius * 1.15)
-	var text_size: Vector2 = font.get_string_size(board.badge_text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
+	var font_size: int = maxi(int(radius * 1.15), 1)
+	var text_size: Vector2 = font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
 	var baseline: Vector2 = center + Vector2(-text_size.x / 2.0, font.get_ascent(font_size) - text_size.y / 2.0)
-	draw_string(font, baseline, board.badge_text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color("141917"))
+	draw_string(font, baseline, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, ink)
+
+
+## Раскрытая книга: две страницы и корешок.
+func _draw_book(center: Vector2, radius: float, ink: Color) -> void:
+	for side: float in [-1.0, 1.0] as Array[float]:
+		var page: PackedVector2Array = PackedVector2Array([
+			center + Vector2(0.06 * side, -0.24) * radius, center + Vector2(0.52 * side, -0.4) * radius,
+			center + Vector2(0.52 * side, 0.26) * radius, center + Vector2(0.06 * side, 0.42) * radius])
+		draw_colored_polygon(page, ink)
 
 
 func _draw_promotion() -> void:
@@ -91,9 +115,9 @@ func _draw_promotion() -> void:
 	for i: int in board.promotion_moves.size():
 		var rect: Rect2 = board.promotion_rect(i)
 		var hovered: bool = rect.has_point(board.get_local_mouse_position())
-		draw_rect(rect, Palette.BOARD_LIGHT.lightened(0.35) if hovered else Palette.BOARD_LIGHT)
+		draw_rect(rect, Palette.board_light.lightened(0.35) if hovered else Palette.board_light)
 		draw_rect(rect, Color("1b2220"), false, 1.5)
 		var kind: int = ChessRules.move_promo(board.promotion_moves[i])
-		var texture: Texture2D = board.pieces.texture(kind + board.position_rules.turn * ChessRules.BLACK_BIT)
+		var texture: Texture2D = board.pieces.texture(kind + board.promotion_color * ChessRules.BLACK_BIT)
 		if texture != null:
 			draw_texture_rect(texture, rect, false)

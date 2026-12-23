@@ -16,6 +16,9 @@ const HANDSHAKE_TIMEOUT_MS: int = 15_000
 const POLL_DELAY_MS: int = 2
 const EXIT_GRACE_MS: int = 400
 const MAX_FALLBACK_ANALYSIS_MS: int = 1400
+const SURVEY_DEPTH: int = 12
+const SURVEY_TIME_MS: int = 900
+const SURVEY_LINES: int = 16
 
 var status: EngineStatus = EngineStatus.new()
 var ready_for_work: bool = false
@@ -75,6 +78,8 @@ func stop() -> void:
 func restart(custom_path: String) -> void:
 	stop()
 	_restarts = 0
+	status = EngineStatus.new()
+	status_changed.emit(status)
 	start(custom_path)
 
 
@@ -96,12 +101,19 @@ func analyse(base_fen: String, moves: PackedStringArray, kind: EngineJob.Kind = 
 	return _push(job)
 
 
-func request_reply(base_fen: String, moves: PackedStringArray, elo: int) -> int:
+## Широкий просмотр: много линий, чтобы среди них нашлась правдоподобная ошибка.
+func survey(base_fen: String, moves: PackedStringArray) -> int:
+	return analyse(base_fen, moves, EngineJob.Kind.MISTAKE, SURVEY_DEPTH, SURVEY_TIME_MS, SURVEY_LINES)
+
+
+## time_limit_ms — сколько можно думать над ответом, 0 — по уровню силы.
+func request_reply(base_fen: String, moves: PackedStringArray, elo: int, time_limit_ms: int = 0) -> int:
 	var job: EngineJob = EngineJob.new()
 	job.kind = EngineJob.Kind.REPLY
 	job.base_fen = base_fen
 	job.moves = moves.duplicate()
 	job.elo = elo
+	job.time_limit_ms = time_limit_ms
 	return _push(job)
 
 
@@ -189,7 +201,7 @@ func _execute(job: EngineJob) -> void:
 			if _restarts <= 1:
 				_open_engine()
 			else:
-				_use_fallback("Stockfish дважды аварийно завершился, поэтому анализ ведёт запасной движок.")
+				_use_fallback("Stockfish дважды аварийно завершился, поэтому анализ ведёт запасной движок.", EngineStatus.Link.BROKEN)
 			if _worker_uses_stockfish:
 				result = _run_stockfish(job)
 	if result == null and not _is_stale(job.id):
@@ -207,11 +219,12 @@ func _execute(job: EngineJob) -> void:
 func _open_engine() -> void:
 	var path: String = find_engine(_custom_path)
 	if path == "":
-		_use_fallback("Файл bin/stockfish.exe не найден." if _custom_path == "" else "Файл %s не найден, в папке bin тоже пусто." % _custom_path)
+		_use_fallback("Файл stockfish.exe не найден ни в папке bin, ни среди скачанных." if _custom_path == ""
+				else "Файл %s не найден, в папке bin и среди скачанных тоже пусто." % _custom_path, EngineStatus.Link.MISSING)
 		return
 	var opened: Dictionary = OS.execute_with_pipe(path, PackedStringArray(), false)
 	if opened.is_empty():
-		_use_fallback("Файл %s найден, но не запускается." % path)
+		_use_fallback("Файл %s найден, но не запускается." % path, EngineStatus.Link.BROKEN)
 		return
 	_pipe = opened["stdio"]
 	_err_pipe = opened["stderr"]
@@ -222,16 +235,17 @@ func _open_engine() -> void:
 	var found: EngineStatus = _handshake(path)
 	if found == null:
 		_close_engine()
-		_use_fallback("Файл %s запустился, но не ответил по протоколу UCI." % path)
+		_use_fallback("Файл %s запустился, но не ответил по протоколу UCI." % path, EngineStatus.Link.BROKEN)
 		return
 	_worker_uses_stockfish = true
 	_apply_status.call_deferred(found)
 
 
-func _use_fallback(note: String) -> void:
+func _use_fallback(note: String, link: EngineStatus.Link) -> void:
 	_worker_uses_stockfish = false
 	var fallback: EngineStatus = EngineStatus.new()
-	fallback.engine_name = "Резервный движок"
+	fallback.engine_name = EngineStatus.BADGE_FALLBACK
+	fallback.link = link
 	fallback.note = note
 	_apply_status.call_deferred(fallback)
 
@@ -239,6 +253,7 @@ func _use_fallback(note: String) -> void:
 func _handshake(path: String) -> EngineStatus:
 	var info: EngineStatus = EngineStatus.new()
 	info.is_stockfish = true
+	info.link = EngineStatus.Link.STOCKFISH
 	info.path = path
 	info.engine_name = path.get_file()
 	_max_elo = 0
@@ -307,6 +322,8 @@ func _run_stockfish(job: EngineJob) -> EngineResult:
 			_set_strength(job.elo)
 			depth = 18 if job.elo >= 2600 else 14
 			movetime = 1500 if job.elo >= 2600 else 500
+		if job.time_limit_ms > 0:
+			movetime = mini(movetime, job.time_limit_ms)
 	else:
 		_set_strength(COACH_ELO)
 	_set_option("MultiPV", str(multipv))
@@ -424,6 +441,8 @@ func _run_fallback(job: EngineJob) -> EngineResult:
 	var multipv: int = job.multipv
 	if job.kind == EngineJob.Kind.REPLY:
 		movetime = int(remap(float(job.elo), 400.0, 3000.0, 250.0, 1600.0))
+		if job.time_limit_ms > 0:
+			movetime = mini(movetime, job.time_limit_ms)
 		multipv = 6 if job.elo < 1400 else 1
 		depth = 2 if job.elo < 900 else (3 if job.elo < 1400 else 8)
 	var on_depth: Callable = func(lines: Array[EngineLine], reached: int) -> void:
@@ -514,20 +533,13 @@ func _close_engine() -> void:
 
 # --- Поиск исполняемого файла ----------------------------------------------
 
-## Порядок: путь из настроек, res://bin, корень проекта, папка с игрой и её bin. "" — не найден.
+## Порядок: путь из настроек, res://bin, скачанный в user://stockfish, корень проекта, папка с игрой и её bin.
+## "" — не найден.
 static func find_engine(custom_path: String = "") -> String:
 	if custom_path != "" and FileAccess.file_exists(custom_path):
 		return custom_path
-	var folders: PackedStringArray = PackedStringArray()
-	if OS.has_feature("editor") or not OS.has_feature("template"):
-		folders.append(ProjectSettings.globalize_path("res://bin"))
-		folders.append(ProjectSettings.globalize_path("res://"))
-		folders.append(ProjectSettings.globalize_path("res://").path_join(".."))
-	var game_dir: String = OS.get_executable_path().get_base_dir()
-	folders.append(game_dir.path_join("bin"))
-	folders.append(game_dir)
 	var windows: bool = OS.get_name() == "Windows"
-	for folder: String in folders:
+	for folder: String in search_folders():
 		var exact: String = folder.path_join("stockfish.exe" if windows else "stockfish")
 		if FileAccess.file_exists(exact):
 			return exact.simplify_path()
@@ -538,3 +550,17 @@ static func find_engine(custom_path: String = "") -> String:
 			if file.begins_with("stockfish") and (file.ends_with(".exe") if windows else file.get_extension() == ""):
 				return folder.path_join(file).simplify_path()
 	return ""
+
+
+static func search_folders() -> PackedStringArray:
+	var folders: PackedStringArray = PackedStringArray()
+	if OS.has_feature("editor") or not OS.has_feature("template"):
+		folders.append(ProjectSettings.globalize_path("res://bin"))
+	folders.append(ProjectSettings.globalize_path(StockfishInstaller.FOLDER))
+	if OS.has_feature("editor") or not OS.has_feature("template"):
+		folders.append(ProjectSettings.globalize_path("res://"))
+		folders.append(ProjectSettings.globalize_path("res://").path_join(".."))
+	var game_dir: String = OS.get_executable_path().get_base_dir()
+	folders.append(game_dir.path_join("bin"))
+	folders.append(game_dir)
+	return folders

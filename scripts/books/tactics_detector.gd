@@ -99,8 +99,23 @@ func _capture_of_loose_piece(before: ChessRules, move: int, found: Array[Insight
 	var last: int = before.last_move()
 	# Соперник только что взял на этом поле: это конец размена, а не чужая оплошность.
 	if last != 0 and before.last_move_was_capture() and ChessRules.move_to(last) == to:
-		found.append(Insight.create(&"recapture", "Взятие в ответ", "размен завершён, фигура отыграна",
-				Insight.TACTICS, true, 2.5, PackedInt32Array([to])))
+		var given: int = before.last_captured() & 7
+		var taken: int = before.board[to] & 7
+		# Соперник отдал больше, чем взял, и вернуть это на том же поле не сможет.
+		var profit: int = before.see(move) - ChessRules.PIECE_VALUES[given]
+		if profit >= 150:
+			found.append(Insight.create(&"recapture", "Взятие в ответ",
+					"я взял %s, а отдал %s: ты выиграл материал" % [RuText.piece(given, RuText.Case.ACC), RuText.piece(taken, RuText.Case.ACC)] \
+					if before.turn == hero else "я отыграл больше, чем отдал: %s за %s" % [RuText.piece(taken, RuText.Case.ACC), RuText.piece(given, RuText.Case.ACC)],
+					Insight.TACTICS, true, 5.0 if before.turn == hero else 2.5, PackedInt32Array([to])))
+		elif profit <= -150:
+			found.append(Insight.create(&"recapture", "Взятие в ответ",
+					("вернул только часть: я взял %s, а ты в ответ %s" if before.turn == hero else "я вернул только часть: ты взял %s, а я в ответ %s") \
+					% [RuText.piece(given, RuText.Case.ACC), RuText.piece(taken, RuText.Case.ACC)],
+					Insight.TACTICS, true, 2.5, PackedInt32Array([to])))
+		else:
+			found.append(Insight.create(&"recapture", "Взятие в ответ", "размен завершён, фигура отыграна",
+					Insight.TACTICS, true, 2.5, PackedInt32Array([to])))
 		return
 	var gain: int = before.see(move)
 	if gain >= 200:

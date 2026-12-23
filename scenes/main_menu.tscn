@@ -1,0 +1,487 @@
+[gd_scene format=3 uid="uid://c1rezzxrmenu"]
+
+[ext_resource type="Theme" path="res://assets/theme.tres" id="1"]
+[ext_resource type="Script" path="res://scripts/ui/main_menu.gd" id="2"]
+[ext_resource type="Script" path="res://scripts/ui/engine_badge.gd" id="3"]
+[ext_resource type="Script" path="res://scripts/ui/choice_row.gd" id="4"]
+[ext_resource type="Script" path="res://scripts/ui/strength_control.gd" id="5"]
+[ext_resource type="PackedScene" path="res://scenes/mistakes_page.tscn" id="6"]
+[ext_resource type="PackedScene" path="res://scenes/settings_page.tscn" id="7"]
+
+[node name="MainMenu" type="Control"]
+script = ExtResource("2")
+theme = ExtResource("1")
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Background" type="ColorRect" parent="."]
+color = Color(0.0784314, 0.101961, 0.0941176, 1)
+mouse_filter = 2
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Margin" type="MarginContainer" parent="."]
+theme_override_constants/margin_left = 72
+theme_override_constants/margin_top = 64
+theme_override_constants/margin_right = 72
+theme_override_constants/margin_bottom = 56
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Columns" type="HBoxContainer" parent="Margin"]
+theme_override_constants/separation = 72
+layout_mode = 2
+
+[node name="Left" type="VBoxContainer" parent="Margin/Columns"]
+custom_minimum_size = Vector2(480, 0)
+theme_override_constants/separation = 10
+layout_mode = 2
+
+[node name="Title" type="Label" parent="Margin/Columns/Left"]
+theme_type_variation = &"TitleLabel"
+theme_override_font_sizes/font_size = 60
+theme_override_constants/line_spacing = -6
+text = "rezzxr
+Chess Academy"
+layout_mode = 2
+
+[node name="Gap1" type="Control" parent="Margin/Columns/Left"]
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+
+[node name="Level" type="Label" parent="Margin/Columns/Left"]
+unique_name_in_owner = true
+theme_type_variation = &"HeadingLabel"
+layout_mode = 2
+
+[node name="Bar" type="ProgressBar" parent="Margin/Columns/Left"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 8)
+show_percentage = false
+layout_mode = 2
+
+[node name="Amount" type="Label" parent="Margin/Columns/Left"]
+unique_name_in_owner = true
+theme_type_variation = &"MutedLabel"
+layout_mode = 2
+
+[node name="Gap2" type="Control" parent="Margin/Columns/Left"]
+custom_minimum_size = Vector2(0, 22)
+layout_mode = 2
+
+[node name="Items" type="VBoxContainer" parent="Margin/Columns/Left"]
+theme_override_constants/separation = 4
+layout_mode = 2
+
+[node name="Free" type="Button" parent="Margin/Columns/Left/Items"]
+unique_name_in_owner = true
+theme_type_variation = &"MenuItem"
+toggle_mode = true
+text = "Свободная игра с rezzxr"
+alignment = 0
+layout_mode = 2
+
+[node name="Blitz" type="Button" parent="Margin/Columns/Left/Items"]
+unique_name_in_owner = true
+theme_type_variation = &"MenuItem"
+toggle_mode = true
+text = "Блиц-спарринг"
+alignment = 0
+layout_mode = 2
+
+[node name="Mistakes" type="Button" parent="Margin/Columns/Left/Items"]
+unique_name_in_owner = true
+theme_type_variation = &"MenuItem"
+toggle_mode = true
+text = "Мои ошибки"
+alignment = 0
+layout_mode = 2
+
+[node name="Settings" type="Button" parent="Margin/Columns/Left/Items"]
+unique_name_in_owner = true
+theme_type_variation = &"MenuItem"
+toggle_mode = true
+text = "Настройки"
+alignment = 0
+layout_mode = 2
+
+[node name="Quit" type="Button" parent="Margin/Columns/Left/Items"]
+unique_name_in_owner = true
+theme_type_variation = &"MenuItem"
+text = "Выход"
+alignment = 0
+layout_mode = 2
+
+[node name="Spacer" type="Control" parent="Margin/Columns/Left"]
+size_flags_vertical = 3
+layout_mode = 2
+
+[node name="Badge" type="VBoxContainer" parent="Margin/Columns/Left"]
+unique_name_in_owner = true
+script = ExtResource("3")
+layout_mode = 2
+
+[node name="Right" type="PanelContainer" parent="Margin/Columns"]
+unique_name_in_owner = true
+size_flags_horizontal = 3
+layout_mode = 2
+
+[node name="FreePane" type="VBoxContainer" parent="Margin/Columns/Right"]
+unique_name_in_owner = true
+visible = true
+theme_override_constants/separation = 14
+layout_mode = 2
+
+[node name="Title" type="Label" parent="Margin/Columns/Right/FreePane"]
+theme_type_variation = &"TitleLabel"
+text = "Свободная игра"
+layout_mode = 2
+
+[node name="About" type="Label" parent="Margin/Columns/Right/FreePane"]
+theme_type_variation = &"MutedLabel"
+autowrap_mode = 3
+text = "Обычная партия. После каждого хода разбираю его простыми словами: что изменилось, какая появилась угроза, какой ход был сильнее."
+layout_mode = 2
+
+[node name="G0" type="Control" parent="Margin/Columns/Right/FreePane"]
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+
+[node name="ColorLabel" type="Label" parent="Margin/Columns/Right/FreePane"]
+theme_type_variation = &"HeadingLabel"
+text = "Твой цвет"
+layout_mode = 2
+
+[node name="FreeColor" type="HBoxContainer" parent="Margin/Columns/Right/FreePane"]
+unique_name_in_owner = true
+script = ExtResource("4")
+theme_override_constants/separation = 8
+layout_mode = 2
+
+[node name="C0" type="Button" parent="Margin/Columns/Right/FreePane/FreeColor"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "Белые"
+metadata/value = "white"
+layout_mode = 2
+
+[node name="C1" type="Button" parent="Margin/Columns/Right/FreePane/FreeColor"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "Чёрные"
+metadata/value = "black"
+layout_mode = 2
+
+[node name="C2" type="Button" parent="Margin/Columns/Right/FreePane/FreeColor"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "Случайно"
+metadata/value = "random"
+layout_mode = 2
+
+[node name="G1" type="Control" parent="Margin/Columns/Right/FreePane"]
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+
+[node name="StrengthLabel" type="Label" parent="Margin/Columns/Right/FreePane"]
+theme_type_variation = &"HeadingLabel"
+text = "Сила моих ответов"
+layout_mode = 2
+
+[node name="FreeStrength" type="HBoxContainer" parent="Margin/Columns/Right/FreePane"]
+unique_name_in_owner = true
+script = ExtResource("5")
+theme_override_constants/separation = 16
+layout_mode = 2
+
+[node name="Slider" type="HSlider" parent="Margin/Columns/Right/FreePane/FreeStrength"]
+size_flags_horizontal = 3
+size_flags_vertical = 4
+min_value = 400.0
+max_value = 3000.0
+step = 50.0
+value = 1200.0
+layout_mode = 2
+
+[node name="Value" type="Label" parent="Margin/Columns/Right/FreePane/FreeStrength"]
+custom_minimum_size = Vector2(120, 0)
+theme_type_variation = &"HeadingLabel"
+horizontal_alignment = 2
+text = "1200 Elo"
+layout_mode = 2
+
+[node name="StrengthNote" type="Label" parent="Margin/Columns/Right/FreePane"]
+theme_type_variation = &"MutedLabel"
+autowrap_mode = 3
+text = "Меняет только мои ходы. Твои ходы всегда проверяются на полной силе."
+layout_mode = 2
+
+[node name="G2" type="Control" parent="Margin/Columns/Right/FreePane"]
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+
+[node name="TimeLabel" type="Label" parent="Margin/Columns/Right/FreePane"]
+theme_type_variation = &"HeadingLabel"
+text = "Часы"
+layout_mode = 2
+
+[node name="FreeTime" type="HBoxContainer" parent="Margin/Columns/Right/FreePane"]
+unique_name_in_owner = true
+script = ExtResource("4")
+theme_override_constants/separation = 8
+layout_mode = 2
+
+[node name="C0" type="Button" parent="Margin/Columns/Right/FreePane/FreeTime"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "Без часов"
+metadata/value = "none"
+layout_mode = 2
+
+[node name="C1" type="Button" parent="Margin/Columns/Right/FreePane/FreeTime"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "3+2"
+metadata/value = "3+2"
+layout_mode = 2
+
+[node name="C2" type="Button" parent="Margin/Columns/Right/FreePane/FreeTime"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "5+0"
+metadata/value = "5+0"
+layout_mode = 2
+
+[node name="C3" type="Button" parent="Margin/Columns/Right/FreePane/FreeTime"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "10+0"
+metadata/value = "10+0"
+layout_mode = 2
+
+[node name="G3" type="Control" parent="Margin/Columns/Right/FreePane"]
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+
+[node name="Hunt" type="CheckButton" parent="Margin/Columns/Right/FreePane"]
+unique_name_in_owner = true
+text = "Охота на зевок"
+layout_mode = 2
+
+[node name="HuntNote" type="Label" parent="Margin/Columns/Right/FreePane"]
+theme_type_variation = &"MutedLabel"
+autowrap_mode = 3
+text = "Иногда я нарочно ошибаюсь, как живой соперник. Накажешь за 15 секунд: 50 опыта."
+layout_mode = 2
+
+[node name="Spacer" type="Control" parent="Margin/Columns/Right/FreePane"]
+size_flags_vertical = 3
+layout_mode = 2
+
+[node name="FreeStart" type="Button" parent="Margin/Columns/Right/FreePane"]
+unique_name_in_owner = true
+theme_type_variation = &"PrimaryButton"
+custom_minimum_size = Vector2(0, 52)
+text = "Играть"
+layout_mode = 2
+
+[node name="BlitzPane" type="VBoxContainer" parent="Margin/Columns/Right"]
+unique_name_in_owner = true
+visible = false
+theme_override_constants/separation = 14
+layout_mode = 2
+
+[node name="Title" type="Label" parent="Margin/Columns/Right/BlitzPane"]
+theme_type_variation = &"TitleLabel"
+text = "Блиц-спарринг"
+layout_mode = 2
+
+[node name="About" type="Label" parent="Margin/Columns/Right/BlitzPane"]
+theme_type_variation = &"MutedLabel"
+autowrap_mode = 3
+text = "Живая партия с часами. По ходу игры я молчу: ни оценок, ни подсказок. Сразу после партии разберу каждый ход, а твои ошибки попадут в тренировку."
+layout_mode = 2
+
+[node name="G0" type="Control" parent="Margin/Columns/Right/BlitzPane"]
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+
+[node name="ColorLabel" type="Label" parent="Margin/Columns/Right/BlitzPane"]
+theme_type_variation = &"HeadingLabel"
+text = "Твой цвет"
+layout_mode = 2
+
+[node name="BlitzColor" type="HBoxContainer" parent="Margin/Columns/Right/BlitzPane"]
+unique_name_in_owner = true
+script = ExtResource("4")
+theme_override_constants/separation = 8
+layout_mode = 2
+
+[node name="C0" type="Button" parent="Margin/Columns/Right/BlitzPane/BlitzColor"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "Белые"
+metadata/value = "white"
+layout_mode = 2
+
+[node name="C1" type="Button" parent="Margin/Columns/Right/BlitzPane/BlitzColor"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "Чёрные"
+metadata/value = "black"
+layout_mode = 2
+
+[node name="C2" type="Button" parent="Margin/Columns/Right/BlitzPane/BlitzColor"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "Случайно"
+metadata/value = "random"
+layout_mode = 2
+
+[node name="G1" type="Control" parent="Margin/Columns/Right/BlitzPane"]
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+
+[node name="TimeLabel" type="Label" parent="Margin/Columns/Right/BlitzPane"]
+theme_type_variation = &"HeadingLabel"
+text = "Часы"
+layout_mode = 2
+
+[node name="BlitzTime" type="HBoxContainer" parent="Margin/Columns/Right/BlitzPane"]
+unique_name_in_owner = true
+script = ExtResource("4")
+theme_override_constants/separation = 8
+layout_mode = 2
+
+[node name="C0" type="Button" parent="Margin/Columns/Right/BlitzPane/BlitzTime"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "3+2"
+metadata/value = "3+2"
+layout_mode = 2
+
+[node name="C1" type="Button" parent="Margin/Columns/Right/BlitzPane/BlitzTime"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "5+0"
+metadata/value = "5+0"
+layout_mode = 2
+
+[node name="C2" type="Button" parent="Margin/Columns/Right/BlitzPane/BlitzTime"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "10+0"
+metadata/value = "10+0"
+layout_mode = 2
+
+[node name="G2" type="Control" parent="Margin/Columns/Right/BlitzPane"]
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+
+[node name="StrengthLabel" type="Label" parent="Margin/Columns/Right/BlitzPane"]
+theme_type_variation = &"HeadingLabel"
+text = "Сила моих ответов"
+layout_mode = 2
+
+[node name="BlitzStrength" type="HBoxContainer" parent="Margin/Columns/Right/BlitzPane"]
+unique_name_in_owner = true
+script = ExtResource("5")
+theme_override_constants/separation = 16
+layout_mode = 2
+
+[node name="Slider" type="HSlider" parent="Margin/Columns/Right/BlitzPane/BlitzStrength"]
+size_flags_horizontal = 3
+size_flags_vertical = 4
+min_value = 400.0
+max_value = 3000.0
+step = 50.0
+value = 1200.0
+layout_mode = 2
+
+[node name="Value" type="Label" parent="Margin/Columns/Right/BlitzPane/BlitzStrength"]
+custom_minimum_size = Vector2(120, 0)
+theme_type_variation = &"HeadingLabel"
+horizontal_alignment = 2
+text = "1200 Elo"
+layout_mode = 2
+
+[node name="G3" type="Control" parent="Margin/Columns/Right/BlitzPane"]
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+
+[node name="PremoveLabel" type="Label" parent="Margin/Columns/Right/BlitzPane"]
+theme_type_variation = &"HeadingLabel"
+text = "Премувы"
+layout_mode = 2
+
+[node name="PremoveNote" type="Label" parent="Margin/Columns/Right/BlitzPane"]
+theme_type_variation = &"MutedLabel"
+autowrap_mode = 3
+text = "Пока думаю я, ходи наперёд: до трёх ходов в очереди. Правая кнопка или Esc отменяют всю очередь."
+layout_mode = 2
+
+[node name="Spacer" type="Control" parent="Margin/Columns/Right/BlitzPane"]
+size_flags_vertical = 3
+layout_mode = 2
+
+[node name="BlitzStart" type="Button" parent="Margin/Columns/Right/BlitzPane"]
+unique_name_in_owner = true
+theme_type_variation = &"PrimaryButton"
+custom_minimum_size = Vector2(0, 52)
+text = "Начать спарринг"
+layout_mode = 2
+
+[node name="MistakesPane" type="VBoxContainer" parent="Margin/Columns/Right"]
+unique_name_in_owner = true
+visible = false
+theme_override_constants/separation = 14
+layout_mode = 2
+
+[node name="Title" type="Label" parent="Margin/Columns/Right/MistakesPane"]
+theme_type_variation = &"TitleLabel"
+text = "Мои ошибки"
+layout_mode = 2
+
+[node name="MistakesList" parent="Margin/Columns/Right/MistakesPane" instance=ExtResource("6")]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="SettingsPane" type="VBoxContainer" parent="Margin/Columns/Right"]
+unique_name_in_owner = true
+visible = false
+theme_override_constants/separation = 14
+layout_mode = 2
+
+[node name="Title" type="Label" parent="Margin/Columns/Right/SettingsPane"]
+theme_type_variation = &"TitleLabel"
+text = "Настройки"
+layout_mode = 2
+
+[node name="SettingsPage" parent="Margin/Columns/Right/SettingsPane" instance=ExtResource("7")]
+unique_name_in_owner = true
+layout_mode = 2

@@ -2,20 +2,21 @@
 
 [ext_resource type="Theme" path="res://assets/theme.tres" id="1"]
 [ext_resource type="Script" path="res://scripts/ui/main_screen.gd" id="2"]
-[ext_resource type="Script" path="res://scripts/engine/stockfish_bridge.gd" id="3"]
-[ext_resource type="Script" path="res://scripts/progression/xp_manager.gd" id="4"]
+[ext_resource type="Script" path="res://scripts/ui/strength_control.gd" id="3"]
+[ext_resource type="Script" path="res://scripts/ui/clock_label.gd" id="4"]
 [ext_resource type="Script" path="res://scripts/game/game_controller.gd" id="5"]
-[ext_resource type="Script" path="res://scripts/audio/sfx.gd" id="6"]
+[ext_resource type="Script" path="res://scripts/ui/engine_badge.gd" id="6"]
 [ext_resource type="Script" path="res://scripts/ui/eval_bar.gd" id="7"]
 [ext_resource type="Script" path="res://scripts/ui/board_view.gd" id="8"]
 [ext_resource type="Script" path="res://scripts/ui/board_overlay.gd" id="9"]
 [ext_resource type="Script" path="res://scripts/ui/player_bar.gd" id="10"]
 [ext_resource type="Script" path="res://scripts/ui/coach_panel.gd" id="11"]
 [ext_resource type="Script" path="res://scripts/ui/moves_list.gd" id="12"]
-[ext_resource type="Script" path="res://scripts/ui/mistakes_page.gd" id="13"]
+[ext_resource type="PackedScene" path="res://scenes/mistakes_page.tscn" id="13"]
 [ext_resource type="Script" path="res://scripts/ui/progress_page.gd" id="14"]
-[ext_resource type="Script" path="res://scripts/ui/settings_page.gd" id="15"]
+[ext_resource type="PackedScene" path="res://scenes/settings_page.tscn" id="15"]
 [ext_resource type="Script" path="res://scripts/ui/new_game_dialog.gd" id="16"]
+[ext_resource type="Script" path="res://scripts/ui/choice_row.gd" id="17"]
 
 [node name="Main" type="Control"]
 script = ExtResource("2")
@@ -27,19 +28,8 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 
-[node name="Bridge" type="Node" parent="."]
-script = ExtResource("3")
-
-[node name="Xp" type="Node" parent="."]
-script = ExtResource("4")
-
-[node name="Controller" type="Node" parent="." node_paths=PackedStringArray("bridge", "xp")]
+[node name="Controller" type="Node" parent="."]
 script = ExtResource("5")
-bridge = NodePath("../Bridge")
-xp = NodePath("../Xp")
-
-[node name="Sfx" type="Node" parent="."]
-script = ExtResource("6")
 
 [node name="Background" type="ColorRect" parent="."]
 color = Color(0.105882, 0.133333, 0.12549, 1)
@@ -76,6 +66,13 @@ custom_minimum_size = Vector2(0, 40)
 theme_override_constants/separation = 14
 layout_mode = 2
 
+[node name="Menu" type="Button" parent="Margin/Columns/BoardColumn/Opponent"]
+unique_name_in_owner = true
+theme_type_variation = &"ToggleButton"
+tooltip_text = "Выйти в главное меню"
+text = "Меню"
+layout_mode = 2
+
 [node name="Name" type="Label" parent="Margin/Columns/BoardColumn/Opponent"]
 theme_type_variation = &"HeadingLabel"
 text = "rezzxr"
@@ -89,13 +86,19 @@ size_flags_horizontal = 3
 layout_mode = 2
 
 [node name="StrengthLabel" type="Label" parent="Margin/Columns/BoardColumn/Opponent"]
+unique_name_in_owner = true
 theme_type_variation = &"MutedLabel"
 text = "Сила ответов"
 layout_mode = 2
 
-[node name="Strength" type="HSlider" parent="Margin/Columns/BoardColumn/Opponent"]
+[node name="Strength" type="HBoxContainer" parent="Margin/Columns/BoardColumn/Opponent"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(170, 0)
+script = ExtResource("3")
+theme_override_constants/separation = 14
+layout_mode = 2
+
+[node name="Slider" type="HSlider" parent="Margin/Columns/BoardColumn/Opponent/Strength"]
+custom_minimum_size = Vector2(150, 0)
 size_flags_vertical = 4
 min_value = 400.0
 max_value = 3000.0
@@ -103,11 +106,18 @@ step = 50.0
 value = 1200.0
 layout_mode = 2
 
-[node name="StrengthValue" type="Label" parent="Margin/Columns/BoardColumn/Opponent"]
-unique_name_in_owner = true
+[node name="Value" type="Label" parent="Margin/Columns/BoardColumn/Opponent/Strength"]
 custom_minimum_size = Vector2(112, 0)
 theme_type_variation = &"HeadingLabel"
 text = "1200 Elo"
+layout_mode = 2
+
+[node name="OpponentClock" type="Control" parent="Margin/Columns/BoardColumn/Opponent"]
+unique_name_in_owner = true
+script = ExtResource("4")
+visible = false
+custom_minimum_size = Vector2(104, 38)
+size_flags_vertical = 4
 layout_mode = 2
 
 [node name="BoardRow" type="HBoxContainer" parent="Margin/Columns/BoardColumn"]
@@ -164,6 +174,14 @@ layout_mode = 2
 theme_override_colors/font_color = Color(0.890196, 0.701961, 0.254902, 1)
 layout_mode = 2
 
+[node name="HeroClock" type="Control" parent="Margin/Columns/BoardColumn/PlayerBar"]
+unique_name_in_owner = true
+script = ExtResource("4")
+visible = false
+custom_minimum_size = Vector2(104, 38)
+size_flags_vertical = 4
+layout_mode = 2
+
 [node name="Tabs" type="TabContainer" parent="Margin/Columns"]
 unique_name_in_owner = true
 current_tab = 0
@@ -184,6 +202,26 @@ layout_mode = 2
 unique_name_in_owner = true
 theme_override_colors/font_color = Color(0.105882, 0.133333, 0.12549, 1)
 autowrap_mode = 3
+layout_mode = 2
+
+[node name="HuntBox" type="VBoxContainer" parent="Margin/Columns/Tabs/Game"]
+unique_name_in_owner = true
+visible = false
+theme_override_constants/separation = 6
+layout_mode = 2
+
+[node name="HuntText" type="Label" parent="Margin/Columns/Tabs/Game/HuntBox"]
+unique_name_in_owner = true
+theme_type_variation = &"HeadingLabel"
+theme_override_colors/font_color = Color(0.890196, 0.701961, 0.254902, 1)
+layout_mode = 2
+
+[node name="HuntBar" type="ProgressBar" parent="Margin/Columns/Tabs/Game/HuntBox"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 10)
+max_value = 15.0
+step = 0.01
+show_percentage = false
 layout_mode = 2
 
 [node name="Coach" type="VBoxContainer" parent="Margin/Columns/Tabs/Game"]
@@ -262,6 +300,14 @@ text = "Ключевые поля"
 metadata/layer = "key_squares"
 layout_mode = 2
 
+[node name="Hunt" type="Button" parent="Margin/Columns/Tabs/Game/Layers"]
+unique_name_in_owner = true
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+tooltip_text = "Иногда я нарочно ошибаюсь. На то, чтобы заметить и наказать, 15 секунд"
+text = "Охота на зевок"
+layout_mode = 2
+
 [node name="Moves" type="RichTextLabel" parent="Margin/Columns/Tabs/Game"]
 unique_name_in_owner = true
 script = ExtResource("12")
@@ -318,33 +364,14 @@ unique_name_in_owner = true
 text = "Новая партия"
 layout_mode = 2
 
-[node name="EngineLine" type="Label" parent="Margin/Columns/Tabs/Game"]
+[node name="EngineBadge" type="VBoxContainer" parent="Margin/Columns/Tabs/Game"]
 unique_name_in_owner = true
-theme_type_variation = &"SmallLabel"
-mouse_filter = 0
-text_overrun_behavior = 3
+script = ExtResource("6")
 layout_mode = 2
 
-[node name="MistakesPage" type="VBoxContainer" parent="Margin/Columns/Tabs"]
+[node name="MistakesPage" parent="Margin/Columns/Tabs" instance=ExtResource("13")]
 unique_name_in_owner = true
-script = ExtResource("13")
 visible = false
-theme_override_constants/separation = 16
-layout_mode = 2
-
-[node name="Summary" type="Label" parent="Margin/Columns/Tabs/MistakesPage"]
-theme_type_variation = &"MutedLabel"
-autowrap_mode = 3
-layout_mode = 2
-
-[node name="Scroll" type="ScrollContainer" parent="Margin/Columns/Tabs/MistakesPage"]
-horizontal_scroll_mode = 0
-size_flags_vertical = 3
-layout_mode = 2
-
-[node name="List" type="VBoxContainer" parent="Margin/Columns/Tabs/MistakesPage/Scroll"]
-theme_override_constants/separation = 18
-size_flags_horizontal = 3
 layout_mode = 2
 
 [node name="ProgressPage" type="VBoxContainer" parent="Margin/Columns/Tabs"]
@@ -473,90 +500,10 @@ theme_type_variation = &"MutedLabel"
 theme_override_constants/line_spacing = 6
 layout_mode = 2
 
-[node name="SettingsPage" type="VBoxContainer" parent="Margin/Columns/Tabs"]
+[node name="SettingsPage" parent="Margin/Columns/Tabs" instance=ExtResource("15")]
 unique_name_in_owner = true
-script = ExtResource("15")
 visible = false
-theme_override_constants/separation = 10
 layout_mode = 2
-
-[node name="EngineTitle" type="Label" parent="Margin/Columns/Tabs/SettingsPage"]
-theme_type_variation = &"HeadingLabel"
-text = "Движок"
-layout_mode = 2
-
-[node name="Status" type="Label" parent="Margin/Columns/Tabs/SettingsPage"]
-layout_mode = 2
-
-[node name="Details" type="Label" parent="Margin/Columns/Tabs/SettingsPage"]
-theme_type_variation = &"MutedLabel"
-autowrap_mode = 3
-layout_mode = 2
-
-[node name="PathRow" type="HBoxContainer" parent="Margin/Columns/Tabs/SettingsPage"]
-theme_override_constants/separation = 8
-layout_mode = 2
-
-[node name="Path" type="LineEdit" parent="Margin/Columns/Tabs/SettingsPage/PathRow"]
-placeholder_text = "Искать в папке bin"
-size_flags_horizontal = 3
-layout_mode = 2
-
-[node name="Browse" type="Button" parent="Margin/Columns/Tabs/SettingsPage/PathRow"]
-text = "Выбрать файл"
-layout_mode = 2
-
-[node name="Apply" type="Button" parent="Margin/Columns/Tabs/SettingsPage/PathRow"]
-text = "Подключить"
-layout_mode = 2
-
-[node name="Gap" type="Control" parent="Margin/Columns/Tabs/SettingsPage"]
-custom_minimum_size = Vector2(0, 16)
-layout_mode = 2
-
-[node name="CoachTitle" type="Label" parent="Margin/Columns/Tabs/SettingsPage"]
-theme_type_variation = &"HeadingLabel"
-text = "Тренер"
-layout_mode = 2
-
-[node name="Pause" type="CheckButton" parent="Margin/Columns/Tabs/SettingsPage"]
-text = "Останавливать игру после ошибки"
-layout_mode = 2
-
-[node name="Attention" type="CheckButton" parent="Margin/Columns/Tabs/SettingsPage"]
-text = "Предупреждать о критическом моменте"
-layout_mode = 2
-
-[node name="Sound" type="CheckButton" parent="Margin/Columns/Tabs/SettingsPage"]
-text = "Звук"
-layout_mode = 2
-
-[node name="Gap2" type="Control" parent="Margin/Columns/Tabs/SettingsPage"]
-custom_minimum_size = Vector2(0, 16)
-layout_mode = 2
-
-[node name="HelpTitle" type="Label" parent="Margin/Columns/Tabs/SettingsPage"]
-theme_type_variation = &"HeadingLabel"
-text = "Управление"
-layout_mode = 2
-
-[node name="Help" type="Label" parent="Margin/Columns/Tabs/SettingsPage"]
-theme_type_variation = &"MutedLabel"
-theme_override_constants/line_spacing = 6
-autowrap_mode = 3
-text = "Ход: перетащи фигуру или нажми на неё и на поле.
-Правая кнопка: своя стрелка или метка на доске.
-Стрелки влево и вправо: просмотр партии по ходам."
-layout_mode = 2
-
-[node name="EngineDialog" type="FileDialog" parent="Margin/Columns/Tabs/SettingsPage"]
-title = "Где лежит Stockfish"
-file_mode = 0
-access = 2
-use_native_dialog = true
-filters = PackedStringArray("*.exe;Программа", "*;Все файлы")
-ok_button_text = "Открыть"
-cancel_button_text = "Отмена"
 
 [node name="NewGameDialog" type="Control" parent="."]
 unique_name_in_owner = true
@@ -626,6 +573,47 @@ theme_type_variation = &"ToggleButton"
 toggle_mode = true
 text = "Случайно"
 size_flags_horizontal = 3
+layout_mode = 2
+
+[node name="TimeLabel" type="Label" parent="NewGameDialog/Center/Panel/Box"]
+text = "Часы"
+layout_mode = 2
+
+[node name="Time" type="HBoxContainer" parent="NewGameDialog/Center/Panel/Box"]
+script = ExtResource("17")
+theme_override_constants/separation = 8
+layout_mode = 2
+
+[node name="C0" type="Button" parent="NewGameDialog/Center/Panel/Box/Time"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "Без часов"
+metadata/value = "none"
+layout_mode = 2
+
+[node name="C1" type="Button" parent="NewGameDialog/Center/Panel/Box/Time"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "3+2"
+metadata/value = "3+2"
+layout_mode = 2
+
+[node name="C2" type="Button" parent="NewGameDialog/Center/Panel/Box/Time"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "5+0"
+metadata/value = "5+0"
+layout_mode = 2
+
+[node name="C3" type="Button" parent="NewGameDialog/Center/Panel/Box/Time"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "10+0"
+metadata/value = "10+0"
 layout_mode = 2
 
 [node name="FenLabel" type="Label" parent="NewGameDialog/Center/Panel/Box"]
