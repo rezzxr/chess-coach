@@ -1,0 +1,413 @@
+class_name GameController
+extends Node
+## Ход партии: кто ходит, когда считает движок, когда говорит тренер. Интерфейс только слушает сигналы.
+
+enum State { HERO_TURN, CHECKING, PAUSED, REPLYING, SOLVED, OVER }
+
+signal state_changed(state: State)
+## Новая позиция на доске партии. animated — её нужно показать движением фигуры.
+signal position_changed(animated: bool)
+signal analysis_updated(ply: int, result: EngineResult)
+signal review_ready(review: MoveReview)
+signal attention_raised(text: String)
+## Ученик переигрывает ход: подсказка-идея, без готового ответа.
+signal retry_started(review: MoveReview)
+signal retry_finished(success: bool, gained: int)
+signal training_started(index: int)
+signal training_finished(success: bool, gained: int)
+signal game_over
+signal mistake_saved
+
+const ANALYSIS_DEPTH: int = 18
+const ANALYSIS_TIME_MS: int = 1600
+## Допустимая потеря шансов (в процентах), при которой решение своей ошибки засчитано.
+const TRAINING_TOLERANCE: float = 3.0
+const HURRY_DEPTH: int = 14
+const REPLY_DELAY: float = 0.35
+
+@export var bridge: StockfishBridge
+@export var xp: XPManager
+
+var coach: RezzxrCoach = RezzxrCoach.new()
+var session: GameSession = GameSession.new()
+## Позиция из «Моих ошибок». null — идёт обычная партия.
+var training: GameSession
+var training_index: int = -1
+var training_answer_shown: bool = false
+var state: State = State.HERO_TURN
+var opponent_elo: int = 1200
+var pause_on_mistakes: bool = true
+var attention_enabled: bool = true
+
+## Разбор хода, который сейчас переигрывается, или null.
+var retry: MoveReview
+var retry_attempts: int = 0
+var answer_shown: bool = false
+
+var _analysis_jobs: Dictionary[int, int] = {}
+var _reply_job: int = -1
+var _game_state: State = State.HERO_TURN
+var _attention_ply: int = -1
+var _reply_scheduled: bool = false
+
+
+func _ready() -> void:
+	bridge.finished.connect(_on_finished)
+	bridge.progress.connect(_on_progress)
+
+
+## Партия на доске: тренировочная позиция или обычная игра.
+func active() -> GameSession:
+	return training if training != null else session
+
+
+func is_training() -> bool:
+	return training != null
+
+
+# --- Начало и конец --------------------------------------------------------
+
+func new_game(hero: int = ChessRules.WHITE, fen: String = ChessRules.START_FEN) -> void:
+	_leave_training()
+	_reset_jobs()
+	session = GameSession.new(fen, hero)
+	coach.hero = hero
+	_attention_ply = -1
+	position_changed.emit(false)
+	_continue_from_position()
+
+
+func resign() -> void:
+	if is_training() or session.is_over():
+		return
+	_reset_jobs()
+	_clear_retry()
+	session.resigned = true
+	_set_state(State.OVER)
+	game_over.emit()
+
+
+## Итог партии: три урока и опыт за разбор. Опыт начисляется один раз.
+func finish_review() -> Array[Insight]:
+	if not session.reviewed:
+		session.reviewed = true
+		xp.register_game_reviewed(session.ply())
+	return coach.lessons(session.hero_history)
+
+
+## Смена движка посреди партии: партия остаётся, недосчитанное запрашивается заново.
+func restart_engine(path: String) -> void:
+	_reset_jobs()
+	bridge.restart(path)
+	match state:
+		State.HERO_TURN:
+			_request_analysis()
+		State.CHECKING:
+			_restore_missing_analysis()
+		State.REPLYING:
+			_schedule_reply()
+
+
+func _set_state(value: State) -> void:
+	state = value
+	state_changed.emit(state)
+
+
+func _reset_jobs() -> void:
+	bridge.cancel_all()
+	_analysis_jobs.clear()
+	_reply_job = -1
+	_reply_scheduled = false
+
+
+## Определяет, что делать в текущей позиции: ждать ученика, отвечать или закончить партию.
+func _continue_from_position() -> void:
+	var game: GameSession = active()
+	if game.is_over():
+		_set_state(State.OVER)
+		game_over.emit()
+		return
+	_request_analysis()
+	if game.is_hero_turn():
+		_set_state(State.HERO_TURN)
+		_raise_attention()
+	else:
+		_schedule_reply()
+
+
+# --- Ход ученика -----------------------------------------------------------
+
+func can_move() -> bool:
+	return state == State.HERO_TURN and not active().is_over() and active().is_hero_turn()
+
+
+func play_move(move: int) -> bool:
+	if not can_move() or not active().position.legal_moves().has(move):
+		return false
+	active().push(move)
+	position_changed.emit(true)
+	_set_state(State.CHECKING)
+	if active().analyses.has(active().ply() - 1):
+		_request_analysis()
+	else:
+		# Анализ позиции до хода ещё идёт: просим закончить его на разумной глубине.
+		bridge.hurry(HURRY_DEPTH)
+		_request_analysis()
+	_try_review(active().ply() - 1)
+	return true
+
+
+func _request_analysis() -> void:
+	var game: GameSession = active()
+	var at: int = game.ply()
+	if game.analyses.has(at) or _analysis_jobs.values().has(at) or game.is_over():
+		return
+	var id: int = bridge.analyse(game.base_fen, game.uci_moves, EngineJob.Kind.ANALYSIS, ANALYSIS_DEPTH, ANALYSIS_TIME_MS)
+	_analysis_jobs[id] = at
+
+
+func _on_progress(result: EngineResult) -> void:
+	if _analysis_jobs.has(result.job_id):
+		analysis_updated.emit(_analysis_jobs[result.job_id], result)
+
+
+func _on_finished(result: EngineResult) -> void:
+	if result.job_id == _reply_job:
+		_reply_job = -1
+		_play_reply(result)
+		return
+	if not _analysis_jobs.has(result.job_id):
+		return
+	var at: int = _analysis_jobs[result.job_id]
+	_analysis_jobs.erase(result.job_id)
+	active().analyses[at] = result
+	analysis_updated.emit(at, result)
+	_try_review(at)
+	_try_review(at - 1)
+	if at == active().ply() and state == State.HERO_TURN:
+		_raise_attention()
+
+
+## Разбор хода возможен, когда известны оценки позиций до и после него.
+func _try_review(at: int) -> void:
+	var game: GameSession = active()
+	if at < 0 or at >= game.ply() or game.reviews.has(at) or not game.analyses.has(at):
+		return
+	var last: bool = at == game.ply() - 1
+	var ended: bool = last and game.position.outcome() != ChessRules.Outcome.ONGOING
+	if not ended and not game.analyses.has(at + 1):
+		return
+	var before: ChessRules = game.position_at(at)
+	var after: EngineResult = null if ended else game.analyses[at + 1]
+	var review: MoveReview = coach.review(before, game.moves[at], game.analyses[at], after)
+	game.add_review(at, review)
+	if is_training():
+		_finish_training_try(review)
+	elif review.is_hero:
+		_after_hero_review(review)
+	else:
+		review_ready.emit(review)
+		if ended:
+			_set_state(State.OVER)
+			game_over.emit()
+
+
+func _after_hero_review(review: MoveReview) -> void:
+	var replayed: bool = retry != null
+	xp.register_move(review, replayed)
+	if not replayed and xp.add_mistake(review):
+		mistake_saved.emit()
+	review_ready.emit(review)
+	if replayed:
+		_finish_retry_try(review)
+	if session.is_over():
+		_set_state(State.OVER)
+		game_over.emit()
+	elif review.is_serious() and pause_on_mistakes:
+		_set_state(State.PAUSED)
+	else:
+		_schedule_reply()
+
+
+## После серьёзной ошибки игра стоит, пока ученик не решит: переиграть или играть дальше.
+func continue_game() -> void:
+	if state != State.PAUSED or is_training():
+		return
+	_clear_retry()
+	_schedule_reply()
+
+
+# --- Ответ rezzxr ----------------------------------------------------------
+
+func _schedule_reply() -> void:
+	_set_state(State.REPLYING)
+	if _reply_scheduled:
+		return
+	_reply_scheduled = true
+	var game: GameSession = session
+	var at: int = game.ply()
+	await get_tree().create_timer(REPLY_DELAY).timeout
+	# За время паузы ученик мог взять ход назад или начать новую партию.
+	if not _reply_scheduled or game != active() or game.ply() != at or state != State.REPLYING:
+		return
+	_reply_scheduled = false
+	_reply_job = bridge.request_reply(game.base_fen, game.uci_moves, opponent_elo)
+
+
+func _play_reply(result: EngineResult) -> void:
+	if state != State.REPLYING or is_training():
+		return
+	var move: int = session.position.move_from_uci(result.best_move)
+	if move == 0:
+		push_error("Движок вернул невозможный ход: %s" % result.best_move)
+		var legal: PackedInt32Array = session.position.legal_moves()
+		if legal.is_empty():
+			return
+		move = legal[0]
+	session.push(move)
+	position_changed.emit(true)
+	_try_review(session.ply() - 1)
+	if state != State.OVER:
+		_continue_from_position()
+
+
+# --- Переиграть ход --------------------------------------------------------
+
+func can_retry() -> bool:
+	if is_training():
+		return state == State.PAUSED
+	var review: MoveReview = session.last_hero_review()
+	return review != null and review.is_bad() and state != State.CHECKING
+
+
+## Откат последнего хода ученика (вместе с ответом rezzxr, если он уже был).
+func start_retry() -> void:
+	if not can_retry():
+		return
+	if is_training():
+		training.rewind(0)
+		position_changed.emit(false)
+		_set_state(State.HERO_TURN)
+		return
+	var review: MoveReview = session.last_hero_review()
+	_reset_jobs()
+	if retry == null or retry.before_fen != review.before_fen:
+		retry = review
+		retry_attempts = 0
+		answer_shown = false
+	session.rewind(review.ply)
+	position_changed.emit(false)
+	_set_state(State.HERO_TURN)
+	retry_started.emit(retry)
+	_request_analysis()
+
+
+func show_answer() -> void:
+	if is_training():
+		training_answer_shown = true
+	else:
+		answer_shown = true
+
+
+func _finish_retry_try(review: MoveReview) -> void:
+	retry_attempts += 1
+	if review.is_bad():
+		retry_finished.emit(false, 0)
+		if not review.is_serious() or not pause_on_mistakes:
+			_clear_retry()
+		return
+	var gained: int = xp.register_takeback(true, retry_attempts == 1, answer_shown)
+	_clear_retry()
+	retry_finished.emit(true, gained)
+
+
+func _clear_retry() -> void:
+	retry = null
+	retry_attempts = 0
+	answer_shown = false
+
+
+# --- Мои ошибки ------------------------------------------------------------
+
+func start_training(index: int) -> void:
+	if index < 0 or index >= xp.mistakes.size():
+		return
+	if training == null:
+		_game_state = state
+	_reset_jobs()
+	var item: Dictionary = xp.mistakes[index]
+	var pos: ChessRules = ChessRules.new(item["fen"])
+	training = GameSession.new(item["fen"], pos.turn)
+	coach.hero = training.hero
+	training_index = index
+	training_answer_shown = false
+	position_changed.emit(false)
+	_set_state(State.HERO_TURN)
+	training_started.emit(index)
+	_request_analysis()
+
+
+func _finish_training_try(review: MoveReview) -> void:
+	var accepted: Array = xp.mistakes[training_index]["accepted"]
+	# «Не проиграл» — ещё не решение: засчитываем только ходы вровень с лучшим.
+	var success: bool = accepted.has(review.uci) or not review.is_bad() and review.loss <= TRAINING_TOLERANCE
+	var gained: int = xp.register_mistake_attempt(training_index, success, training_answer_shown)
+	review_ready.emit(review)
+	_set_state(State.SOLVED if success else State.PAUSED)
+	training_finished.emit(success, gained)
+
+
+## Возврат к прерванной партии на том же месте.
+func leave_training() -> void:
+	if training == null:
+		return
+	_leave_training()
+	position_changed.emit(false)
+	if _game_state == State.PAUSED or _game_state == State.OVER:
+		_set_state(_game_state)
+	elif _game_state == State.CHECKING:
+		_set_state(State.CHECKING)
+		_restore_missing_analysis()
+	else:
+		_continue_from_position()
+
+
+func _leave_training() -> void:
+	if training == null:
+		return
+	_reset_jobs()
+	training = null
+	training_index = -1
+	coach.hero = session.hero
+
+
+## Проверку хода прервали (тренировка, смена движка): досчитываем позиции до и после него.
+func _restore_missing_analysis() -> void:
+	var game: GameSession = active()
+	var at: int = game.ply() - 1
+	if not game.analyses.has(at):
+		var id: int = bridge.analyse(game.base_fen, game.uci_moves.slice(0, at), EngineJob.Kind.ANALYSIS,
+				ANALYSIS_DEPTH, ANALYSIS_TIME_MS)
+		_analysis_jobs[id] = at
+	_request_analysis()
+	_try_review(at)
+
+
+# --- Подсказки -------------------------------------------------------------
+
+func _raise_attention() -> void:
+	var game: GameSession = active()
+	var at: int = game.ply()
+	if not attention_enabled or is_training() or retry != null or _attention_ply == at or not game.analyses.has(at):
+		return
+	if RezzxrCoach.is_critical(game.position, game.analyses[at]):
+		_attention_ply = at
+		attention_raised.emit(coach.attention_text(game.position, game.analyses[at]))
+
+
+func current_analysis() -> EngineResult:
+	return active().analyses.get(active().ply())
+
+
+func plan() -> Array[Insight]:
+	return coach.explain_plan(active().position, current_analysis())
