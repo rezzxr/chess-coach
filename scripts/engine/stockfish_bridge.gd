@@ -11,11 +11,19 @@ signal status_changed(status: EngineStatus)
 signal progress(result: EngineResult)
 signal finished(result: EngineResult)
 
-const COACH_ELO: int = 3000
+## Единственная сила в игре: и ответы rezzxr, и проверка каждого хода ученика. Выбора в интерфейсе нет.
+const FIXED_ELO: int = 2500
+const LINES: int = 3
+const REPLY_DEPTH: int = 14
+const REPLY_TIME_MS: int = 1000
+const THREAT_DEPTH: int = 14
+const THREAT_TIME_MS: int = 600
 const HANDSHAKE_TIMEOUT_MS: int = 15_000
 const POLL_DELAY_MS: int = 2
 const EXIT_GRACE_MS: int = 400
 const MAX_FALLBACK_ANALYSIS_MS: int = 1400
+const FALLBACK_REPLY_MS: int = 1400
+const FALLBACK_DEPTH: int = 8
 const SURVEY_DEPTH: int = 12
 const SURVEY_TIME_MS: int = 900
 const SURVEY_LINES: int = 16
@@ -30,6 +38,8 @@ var _queue: Array[EngineJob] = []
 var _next_id: int = 1
 ## Задания с номером меньше этого считаются устаревшими.
 var _valid_from: int = 1
+## Отдельные задания, которые больше не нужны.
+var _dropped: Dictionary[int, bool] = {}
 ## Не 0 — текущий анализ можно закончить досрочно, как только достигнута эта глубина.
 var _hurry_depth: int = 0
 var _quit: bool = false
@@ -46,7 +56,8 @@ var _max_elo: int = 0
 var _min_elo: int = 1320
 var _restarts: int = 0
 var _worker_uses_stockfish: bool = false
-var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+## Всё, что отправлено движку до первого задания: этим подтверждается, на какой силе он запущен.
+var _startup_commands: PackedStringArray = PackedStringArray()
 
 
 func start(custom_path: String = "") -> void:
@@ -90,7 +101,7 @@ func _exit_tree() -> void:
 # --- Вызовы из главного потока --------------------------------------------
 
 func analyse(base_fen: String, moves: PackedStringArray, kind: EngineJob.Kind = EngineJob.Kind.ANALYSIS,
-		depth: int = 18, movetime_ms: int = 1600, multipv: int = 3) -> int:
+		depth: int = 18, movetime_ms: int = 1600, multipv: int = LINES) -> int:
 	var job: EngineJob = EngineJob.new()
 	job.kind = kind
 	job.base_fen = base_fen
@@ -106,15 +117,15 @@ func survey(base_fen: String, moves: PackedStringArray) -> int:
 	return analyse(base_fen, moves, EngineJob.Kind.MISTAKE, SURVEY_DEPTH, SURVEY_TIME_MS, SURVEY_LINES)
 
 
-## time_limit_ms — сколько можно думать над ответом, 0 — по уровню силы.
-func request_reply(base_fen: String, moves: PackedStringArray, elo: int, time_limit_ms: int = 0) -> int:
-	var job: EngineJob = EngineJob.new()
-	job.kind = EngineJob.Kind.REPLY
-	job.base_fen = base_fen
-	job.moves = moves.duplicate()
-	job.elo = elo
-	job.time_limit_ms = time_limit_ms
-	return _push(job)
+## Что сделает соперник в позиции, где ученик пропустил ход.
+func probe_threat(passed_fen: String) -> int:
+	return analyse(passed_fen, PackedStringArray(), EngineJob.Kind.THREAT, THREAT_DEPTH, THREAT_TIME_MS)
+
+
+## Ответ rezzxr. time_limit_ms — сколько можно думать по часам, 0 — без ограничения.
+func request_reply(base_fen: String, moves: PackedStringArray, time_limit_ms: int = 0) -> int:
+	return analyse(base_fen, moves, EngineJob.Kind.REPLY, REPLY_DEPTH,
+			mini(REPLY_TIME_MS, time_limit_ms) if time_limit_ms > 0 else REPLY_TIME_MS)
 
 
 func _push(job: EngineJob) -> int:
@@ -127,12 +138,21 @@ func _push(job: EngineJob) -> int:
 	return job.id
 
 
-## Все поставленные ранее задания становятся устаревшими: очередь чистится, идущий поиск прерывается.
+## Все поставленные ранее задания становятся устаревшими: очередь чистится, идущему поиску поток
+## тут же отправляет stop, а запоздавший ответ отбрасывается по номеру задания.
 func cancel_all() -> void:
 	_mutex.lock()
 	_queue.clear()
+	_dropped.clear()
 	_valid_from = _next_id
 	_hurry_depth = 0
+	_mutex.unlock()
+
+
+## Одно задание стало ненужным: остальная очередь остаётся.
+func drop(id: int) -> void:
+	_mutex.lock()
+	_dropped[id] = true
 	_mutex.unlock()
 
 
@@ -145,7 +165,7 @@ func hurry(min_depth: int) -> void:
 
 func _is_stale(id: int) -> bool:
 	_mutex.lock()
-	var stale: bool = _quit or id < _valid_from
+	var stale: bool = _quit or id < _valid_from or _dropped.has(id)
 	_mutex.unlock()
 	return stale
 
@@ -158,7 +178,7 @@ func _get_hurry() -> int:
 
 
 func _deliver(result: EngineResult) -> void:
-	if result.job_id < _valid_from:
+	if result.job_id < _valid_from or _dropped.has(result.job_id):
 		return
 	if result.finished:
 		finished.emit(result)
@@ -175,7 +195,6 @@ func _apply_status(new_status: EngineStatus) -> void:
 # --- Рабочий поток ---------------------------------------------------------
 
 func _worker() -> void:
-	_rng.randomize()
 	_open_engine()
 	while true:
 		_wake.wait()
@@ -232,6 +251,7 @@ func _open_engine() -> void:
 	_rx.clear()
 	_rx_lines.clear()
 	_sent_options.clear()
+	_startup_commands.clear()
 	var found: EngineStatus = _handshake(path)
 	if found == null:
 		_close_engine()
@@ -244,7 +264,7 @@ func _open_engine() -> void:
 func _use_fallback(note: String, link: EngineStatus.Link) -> void:
 	_worker_uses_stockfish = false
 	var fallback: EngineStatus = EngineStatus.new()
-	fallback.engine_name = EngineStatus.BADGE_FALLBACK
+	fallback.engine_name = "Резервный перебор"
 	fallback.link = link
 	fallback.note = note
 	_apply_status.call_deferred(fallback)
@@ -271,13 +291,15 @@ func _handshake(path: String) -> EngineStatus:
 			_max_elo = words[words.find("max") + 1].to_int()
 		elif line == "uciok":
 			break
+	# Сила выставляется раньше всего остального и больше не меняется до выхода из игры.
+	if _min_elo <= FIXED_ELO and FIXED_ELO <= _max_elo:
+		info.elo = FIXED_ELO
+		_set_option("UCI_LimitStrength", "true")
+		_set_option("UCI_Elo", str(FIXED_ELO))
+	_set_option("MultiPV", str(LINES))
 	# Анализ занимает не все ядра, чтобы интерфейс и система оставались отзывчивыми.
 	_set_option("Threads", str(clampi(OS.get_processor_count() / 2, 1, 6)))
 	_set_option("Hash", "64")
-	_set_option("MultiPV", "3")
-	if _max_elo > 0:
-		info.elo = mini(COACH_ELO, _max_elo)
-		_set_strength(info.elo)
 	_send("ucinewgame")
 	_send("isready")
 	while true:
@@ -285,15 +307,9 @@ func _handshake(path: String) -> EngineStatus:
 		if line == "":
 			return null
 		if line == "readyok":
+			info.startup_commands = _startup_commands.duplicate()
 			return info
 	return null
-
-
-func _set_strength(elo: int) -> void:
-	if _max_elo <= 0:
-		return
-	_set_option("UCI_LimitStrength", "true")
-	_set_option("UCI_Elo", str(clampi(elo, _min_elo, _max_elo)))
 
 
 func _set_option(option_name: String, value: String) -> void:
@@ -304,34 +320,13 @@ func _set_option(option_name: String, value: String) -> void:
 
 
 func _run_stockfish(job: EngineJob) -> EngineResult:
-	var depth: int = job.depth
-	var movetime: int = job.movetime_ms
-	var multipv: int = job.multipv
-	var weakened: bool = false
-	if job.kind == EngineJob.Kind.REPLY:
-		multipv = 1
-		weakened = job.elo < _min_elo or _max_elo <= 0 and job.elo < COACH_ELO
-		if weakened:
-			# Ниже минимального UCI_Elo Stockfish опускаться не умеет: берём неглубокий
-			# анализ нескольких ходов и выбираем среди них с ошибкой, зависящей от уровня.
-			multipv = 8
-			depth = 6
-			movetime = 300
-			_set_strength(COACH_ELO)
-		else:
-			_set_strength(job.elo)
-			depth = 18 if job.elo >= 2600 else 14
-			movetime = 1500 if job.elo >= 2600 else 500
-		if job.time_limit_ms > 0:
-			movetime = mini(movetime, job.time_limit_ms)
-	else:
-		_set_strength(COACH_ELO)
-	_set_option("MultiPV", str(multipv))
+	# Шире трёх линий смотрит только охота на зевок, сила при этом та же.
+	_set_option("MultiPV", str(job.multipv))
 	var position: String = "position fen " + job.base_fen
 	if not job.moves.is_empty():
 		position += " moves " + " ".join(job.moves)
 	_send(position)
-	_send("go depth %d movetime %d" % [depth, movetime])
+	_send("go depth %d movetime %d" % [job.depth, job.movetime_ms])
 
 	var result: EngineResult = EngineResult.new()
 	result.job_id = job.id
@@ -339,7 +334,7 @@ func _run_stockfish(job: EngineJob) -> EngineResult:
 	result.from_stockfish = true
 	var by_rank: Dictionary[int, EngineLine] = {}
 	var stop_sent: bool = false
-	var deadline: int = Time.get_ticks_msec() + movetime + 10_000
+	var deadline: int = Time.get_ticks_msec() + job.movetime_ms + 10_000
 	while true:
 		if not stop_sent:
 			var hurry_depth: int = _get_hurry() if job.kind == EngineJob.Kind.ANALYSIS else 0
@@ -357,21 +352,19 @@ func _run_stockfish(job: EngineJob) -> EngineResult:
 		_rx_lines.remove_at(0)
 		if line.begins_with("info ") and line.contains(" pv ") and not line.contains("bound"):
 			var rank: int = _parse_info(line, by_rank)
-			if rank == multipv or rank == by_rank.size():
+			if rank == job.multipv or rank == by_rank.size():
 				var complete: Array[EngineLine] = _sorted_lines(by_rank)
 				# Прерванный на полпути проход смешивает глубины, его оценкам верить нельзя.
 				var same_depth: bool = complete[0].depth == complete[-1].depth
-				if not stop_sent and (same_depth or result.lines.is_empty()) and complete.size() >= mini(multipv, maxi(result.lines.size(), 1)):
+				if not stop_sent and (same_depth or result.lines.is_empty()) and complete.size() >= mini(job.multipv, maxi(result.lines.size(), 1)):
 					result.lines = complete
 					result.depth = complete[0].depth
-					if rank == multipv and job.kind == EngineJob.Kind.ANALYSIS:
+					if rank == job.multipv and job.kind == EngineJob.Kind.ANALYSIS:
 						_deliver.call_deferred(_snapshot(result))
 		elif line.begins_with("bestmove"):
 			var words: PackedStringArray = line.split(" ", false)
 			result.best_move = words[1] if words.size() > 1 and words[1] != "(none)" else ""
 			break
-	if weakened and not result.lines.is_empty():
-		result.best_move = _pick_weakened(result.lines, job.elo)
 	return result
 
 
@@ -436,44 +429,30 @@ func _run_fallback(job: EngineJob) -> EngineResult:
 			return true
 		var hurry_depth: int = _get_hurry() if job.kind == EngineJob.Kind.ANALYSIS else 0
 		return hurry_depth > 0 and result.depth >= 3
-	var depth: int = 8
 	var movetime: int = mini(job.movetime_ms, MAX_FALLBACK_ANALYSIS_MS)
-	var multipv: int = job.multipv
-	if job.kind == EngineJob.Kind.REPLY:
-		movetime = int(remap(float(job.elo), 400.0, 3000.0, 250.0, 1600.0))
-		if job.time_limit_ms > 0:
-			movetime = mini(movetime, job.time_limit_ms)
-		multipv = 6 if job.elo < 1400 else 1
-		depth = 2 if job.elo < 900 else (3 if job.elo < 1400 else 8)
+	if job.kind == EngineJob.Kind.REPLY and job.movetime_ms == REPLY_TIME_MS:
+		# Без часов резерву даём подумать подольше: он и так заметно слабее.
+		movetime = FALLBACK_REPLY_MS
+	var multipv: int = 1 if job.kind == EngineJob.Kind.REPLY else job.multipv
 	var on_depth: Callable = func(lines: Array[EngineLine], reached: int) -> void:
 		result.lines = lines
 		result.depth = reached
 		if job.kind == EngineJob.Kind.ANALYSIS:
 			_deliver.call_deferred(_snapshot(result))
-	result.lines = engine.search(position, depth, movetime, multipv, on_depth)
+	result.lines = engine.search(position, FALLBACK_DEPTH, movetime, multipv, on_depth)
 	if result.has_lines():
 		result.best_move = result.lines[0].best_move()
-		if job.kind == EngineJob.Kind.REPLY and job.elo < 1400:
-			result.best_move = _pick_weakened(result.lines, job.elo)
 	return result
-
-
-## Чем ниже уровень, тем чаще выбирается не лучший ход. Это учебное ослабление, а не измеренный рейтинг.
-func _pick_weakened(lines: Array[EngineLine], elo: int) -> String:
-	var temperature: float = remap(float(clampi(elo, 400, 1400)), 400.0, 1400.0, 260.0, 35.0)
-	var best: int = lines[0].score()
-	var weights: PackedFloat32Array = PackedFloat32Array()
-	for line: EngineLine in lines:
-		var loss: float = minf(float(best - line.score()), 2500.0)
-		weights.append(exp(-loss / temperature))
-	return lines[_rng.rand_weighted(weights)].best_move()
 
 
 # --- Обмен с процессом -----------------------------------------------------
 
 func _send(command: String) -> void:
-	if _pipe != null:
-		_pipe.store_string(command + "\n")
+	if _pipe == null:
+		return
+	if not _worker_uses_stockfish:
+		_startup_commands.append(command)
+	_pipe.store_string(command + "\n")
 
 
 ## Забирает из канала всё накопившееся. false — процесс завершился.

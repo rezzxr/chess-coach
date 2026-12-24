@@ -97,6 +97,12 @@ func is_book_move(before: ChessRules, move: int) -> bool:
 	return known
 
 
+## Есть ли в базе ход из этой позиции. Нет — дебют кончился.
+func has_continuation(pos: ChessRules) -> bool:
+	var node: OpeningNode = _tree.get(pos.repetition_key())
+	return node != null and not node.next.is_empty()
+
+
 func opening_title(pos: ChessRules) -> String:
 	var node: OpeningNode = _tree.get(pos.repetition_key())
 	return node.title if node != null else ""

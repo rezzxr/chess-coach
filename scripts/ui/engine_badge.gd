@@ -49,10 +49,10 @@ func setup(services: AppServices) -> void:
 
 func show_status(status: EngineStatus) -> void:
 	_text.text = status.badge()
-	_text.tooltip_text = status.headline() + "\n" + status.details() if status.link != EngineStatus.Link.CONNECTING else ""
+	_text.tooltip_text = status.details()
 	_text.add_theme_color_override("font_color", status.badge_color())
 	_dot_style.bg_color = status.badge_color()
-	_refresh_button(status)
+	_show_note("")
 
 
 func _refresh_button(status: EngineStatus) -> void:
@@ -84,8 +84,9 @@ func _on_failed(reason: String) -> void:
 	_show_note(reason, Palette.THREAT.lightened(0.2))
 
 
+## Пока загрузчику сказать нечего, на этом месте стоит честное предупреждение о движке.
 func _show_note(text: String, color: Color = Palette.MUTED) -> void:
-	_note.text = text
-	_note.visible = text != ""
+	_note.text = text if text != "" else _services.bridge.status.warning()
+	_note.visible = _note.text != ""
 	_note.add_theme_color_override("font_color", color)
 	_refresh_button(_services.bridge.status)

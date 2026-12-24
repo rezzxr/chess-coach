@@ -46,6 +46,16 @@ static func owned_at(pos: ChessRules, sq: int, hero: int, form: Case = Case.NOM)
 	return "%s %s" % [whose(kind, (pos.board[sq] >> 3) == hero, form), piece_at(pos, sq, form)]
 
 
+## «твоего коня на c6»
+static func owned_on(kind: int, sq: int, is_hero: bool, form: Case = Case.NOM) -> String:
+	return "%s %s на %s" % [whose(kind, is_hero, form), piece(kind, form), ChessRules.square_name(sq)]
+
+
+## Ход соперника без «мой»: «слон с b5 берёт твоего коня c6».
+static func rival_move(before: ChessRules, move: int) -> String:
+	return describe_move(before, move, 1 - before.turn, false).trim_prefix("мой ").trim_prefix("моя ")
+
+
 static func join(items: PackedStringArray) -> String:
 	if items.size() <= 1:
 		return items[0] if items.size() == 1 else ""

@@ -5,7 +5,8 @@ extends RefCounted
 var ply: int = 0
 var move: int = 0
 var uci: String = ""
-var label: String = ""
+## Ход словами: «твой слон вышел с f1 на c4».
+var spoken: String = ""
 var is_hero: bool = true
 var category: RezzxrCoach.Category = RezzxrCoach.Category.GOOD
 var score_before: int = 0

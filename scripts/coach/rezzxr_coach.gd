@@ -124,7 +124,7 @@ func review(before: ChessRules, move: int, analysis_before: EngineResult, analys
 	var item: MoveReview = MoveReview.new()
 	item.move = move
 	item.uci = ChessRules.move_to_uci(move)
-	item.label = RuText.move_label(before, move)
+	item.spoken = RuText.describe_move(before, move, hero)
 	item.is_hero = before.turn == hero
 	item.before_fen = before.to_fen()
 	item.after_fen = after.to_fen()
@@ -286,7 +286,7 @@ static func evaluation_words(score_for_hero: int) -> String:
 
 func _explain(before: ChessRules, after: ChessRules, item: MoveReview) -> String:
 	var parts: PackedStringArray = PackedStringArray()
-	var first: String = RuText.describe_move(before, item.move, hero)
+	var first: String = item.spoken
 	if after.in_check(after.turn):
 		first += " и поставил%s" % (" мат" if not after.has_legal_move() else " шах")
 		if RuText.feminine(before.board[ChessRules.move_from(item.move)] & 7):
@@ -309,7 +309,8 @@ func _explain(before: ChessRules, after: ChessRules, item: MoveReview) -> String
 	return "\n".join(parts)
 
 
-## « и напал на пешку e5» — только новые и настоящие цели.
+## « и напал на пешку e5» — только новые и настоящие цели. Если таких нет, но прицел лёг на пешку,
+## которую держит один король, говорим и об этом.
 func _attack_tail(before: ChessRules, after: ChessRules, item: MoveReview) -> String:
 	var from: int = ChessRules.move_from(item.move)
 	var to: int = ChessRules.move_to(item.move)
@@ -317,16 +318,24 @@ func _attack_tail(before: ChessRules, after: ChessRules, item: MoveReview) -> St
 		return ""
 	var known: PackedInt32Array = before.attacks_from(from)
 	var names: PackedStringArray = PackedStringArray()
+	var feminine: bool = RuText.feminine(after.board[to] & 7)
+	var near_king: String = ""
 	for sq: int in after.attacks_from(to):
 		var piece: int = after.board[sq]
 		if piece == 0 or (piece >> 3) == before.turn or known.has(sq):
 			continue
-		var undefended: bool = after.attackers_of(sq, 1 - before.turn).is_empty()
+		var guards: PackedInt32Array = after.attackers_of(sq, 1 - before.turn)
+		var undefended: bool = guards.is_empty()
+		if (piece & 7) == ChessRules.PAWN and guards.size() == 1 and guards[0] == after.king_sq[1 - before.turn]:
+			near_king = " и %s на слабую пешку %s рядом с %s королём: её держит только он" % ["нацелилась" if feminine else "нацелился",
+					ChessRules.square_name(sq), RuText.whose(ChessRules.KING, before.turn != hero, RuText.Case.INS)]
 		if undefended or ChessRules.PIECE_VALUES[piece & 7] > ChessRules.PIECE_VALUES[after.board[to] & 7]:
 			names.append(RuText.owned_at(after, sq, hero, RuText.Case.ACC))
-	if names.is_empty() or after.capture_gain(to, 1 - before.turn) > 0:
+	if after.capture_gain(to, 1 - before.turn) > 0:
 		return ""
-	return " и %s на %s" % ["напала" if RuText.feminine(after.board[to] & 7) else "напал", RuText.join(names.slice(0, 2))]
+	if names.is_empty():
+		return near_king
+	return " и %s на %s" % ["напала" if feminine else "напал", RuText.join(names.slice(0, 2))]
 
 
 func _explain_good(before: ChessRules, item: MoveReview, parts: PackedStringArray) -> void:
@@ -436,7 +445,7 @@ func _why(before: ChessRules, item: MoveReview) -> String:
 	var parts: PackedStringArray = PackedStringArray()
 	var source: String = "Stockfish" if item.from_stockfish else "Резервный движок"
 	if item.uci == item.best_uci:
-		parts.append("Это и есть первый выбор: %s на глубине %d ставит его выше остальных." % [source, item.depth])
+		parts.append("Это и есть первый выбор: %s ставит его выше остальных." % source)
 		parts.append(_sentence("Дальше он ждёт: %s" % RuText.describe_line(before, item.best_line, hero, 3)))
 		return "\n".join(parts)
 	parts.append(_sentence("%s предпочитает так: %s" % [source, RuText.describe_line(before, item.best_line, hero, 3)]))
@@ -447,16 +456,236 @@ func _why(before: ChessRules, item: MoveReview) -> String:
 		var after: ChessRules = ChessRules.new(item.after_fen)
 		parts.append(_sentence("А после сыгранного хода так: %s" % RuText.describe_line(after, item.reply_line, hero, 2)))
 	if item.score_before > MATE_EDGE or item.score_after < -MATE_EDGE:
-		parts.append("Оценка: %s после лучшего хода и %s после сыгранного." % [
-				EngineLine.format_score(item.score_before), EngineLine.format_score(item.score_after)])
+		var side: int = 1 if item.is_hero else -1
+		parts.append("После лучшего хода %s, после сыгранного %s." % [
+				evaluation_words(item.score_before * side), evaluation_words(item.score_after * side)])
 	else:
 		var diff: int = item.score_before - item.score_after
 		if diff < 30:
 			parts.append("Разница почти незаметна: оба хода играбельны, выбор — дело вкуса.")
 		else:
-			parts.append("Разница в оценке вместе с позицией — %s: %s после лучшего хода и %s после сыгранного." % [RuText.material_words(diff),
-					EngineLine.format_score(item.score_before), EngineLine.format_score(item.score_after)])
+			parts.append("Вся разница между ними, вместе с позицией: %s." % RuText.material_words(diff))
 	return "\n".join(parts)
+
+
+# --- Почему не мой ход? ----------------------------------------------------
+
+## Кто что забрал в линии: до первой тихой позиции, как и material_swing.
+class Exchange:
+	extends RefCounted
+	## Пары «тип фигуры, поле». lost теряет сторона side, won — её соперник.
+	var lost: Array[Vector2i] = []
+	var won: Array[Vector2i] = []
+	## Поле, где соперник стороны side провёл пешку, или -1.
+	var promoted: int = -1
+
+	func net() -> int:
+		var total: int = 0
+		for item: Vector2i in lost:
+			total += ChessRules.PIECE_VALUES[item.x]
+		for item: Vector2i in won:
+			total -= ChessRules.PIECE_VALUES[item.x]
+		return total
+
+	## Равные размены взаимно убираются: остаётся то, что отдано по-настоящему.
+	func settle() -> void:
+		for item: Vector2i in won.duplicate():
+			for other: Vector2i in lost:
+				if absi(ChessRules.PIECE_VALUES[item.x] - ChessRules.PIECE_VALUES[other.x]) <= 10:
+					lost.erase(other)
+					won.erase(item)
+					break
+		var dearer: Callable = func(a: Vector2i, b: Vector2i) -> bool: return a.x > b.x
+		lost.sort_custom(dearer)
+		won.sort_custom(dearer)
+
+
+static func _exchange(start: ChessRules, line: PackedStringArray, side: int) -> Exchange:
+	var work: ChessRules = start.clone()
+	var now: Exchange = Exchange.new()
+	var settled: Exchange = Exchange.new()
+	for i: int in mini(line.size(), 9):
+		var move: int = work.move_from_uci(line[i])
+		if move == 0:
+			break
+		var to: int = ChessRules.move_to(move)
+		var victim: int = to
+		if ChessRules.move_flag(move) == ChessRules.FLAG_EN_PASSANT:
+			victim = to - 8 if work.turn == ChessRules.WHITE else to + 8
+		var taken: int = work.board[victim] & 7 if ChessRules.move_flag(move) != ChessRules.FLAG_CASTLE else 0
+		if taken == 0 and ChessRules.move_promo(move) == 0 and i > 0:
+			settled.lost = now.lost.duplicate()
+			settled.won = now.won.duplicate()
+			settled.promoted = now.promoted
+			if i >= 4:
+				settled.settle()
+				return settled
+		if taken != 0 and work.turn == side:
+			now.won.append(Vector2i(taken, victim))
+		elif taken != 0:
+			now.lost.append(Vector2i(taken, victim))
+		if ChessRules.move_promo(move) != 0 and work.turn != side:
+			now.promoted = to
+		work.make_move(move)
+	if line.size() <= 9:
+		settled = now
+	settled.settle()
+	return settled
+
+
+## Наказание за ход по кадрам: до ошибки, после неё и ещё до трёх полуходов по линии Stockfish.
+func refute(before_fen: String, uci: String, reply_line: PackedStringArray, best_line: PackedStringArray, score_after: int) -> Refutation:
+	var story: Refutation = Refutation.new()
+	var pos: ChessRules = ChessRules.new(before_fen)
+	var mover: int = pos.turn
+	var before: ChessRules = pos.clone()
+	if not best_line.is_empty() and best_line[0] != uci:
+		story.better_move = pos.move_from_uci(best_line[0])
+	if story.better_move != 0:
+		story.better = _sentence("Сильнее было так: %s" % RuText.describe_line(before, best_line, hero, 1))
+		var ideas: Array[Insight] = _insights_of_line(before, best_line)
+		if not ideas.is_empty():
+			story.better += " " + _sentence(ideas[0].text)
+	var frame: Refutation.Frame = story.add_frame(pos, 0)
+	var line: PackedStringArray = PackedStringArray([uci])
+	line.append_array(reply_line)
+	for i: int in mini(line.size(), Refutation.DEPTH + 1):
+		var move: int = pos.move_from_uci(line[i])
+		if move == 0:
+			break
+		frame.next = move
+		frame.next_is_hero = pos.turn == hero
+		if i > 0:
+			story.steps.append(_sentence(RuText.describe_line(pos, PackedStringArray([line[i]]), hero, 1)))
+		pos.make_move(move)
+		frame = story.add_frame(pos, move)
+	var gift: Insight = _gift(before, line, best_line, score_after, mover)
+	story.verdict = gift.text
+	story.lost_square = gift.squares[0] if not gift.squares.is_empty() else -1
+	return story
+
+
+## Что именно подарено ходом: король, фигура, проход пешки, упущенная добыча, ничья или поле.
+func _gift(before: ChessRules, line: PackedStringArray, best_line: PackedStringArray, score_after: int, mover: int) -> Insight:
+	var mine: bool = mover == hero
+	var you: String = "Ты подарил" if mine else "Я подарил"
+	var after: ChessRules = before.clone()
+	after.make_move(after.move_from_uci(line[0]))
+	match after.outcome():
+		ChessRules.Outcome.STALEMATE:
+			return _plan_item("%s ничью: у соперника нет ни одного хода, а шаха нет. Это пат" % you, 1.0, [after.king_sq[after.turn]])
+		ChessRules.Outcome.THREEFOLD, ChessRules.Outcome.FIFTY_MOVES, ChessRules.Outcome.INSUFFICIENT:
+			return _plan_item("%s ничью: победить уже нельзя" % you, 1.0, [])
+	if score_after < -MATE_EDGE:
+		var moves: int = (EngineLine.MATE_SCORE + score_after) / 10
+		return _plan_item("%s короля: мат в %d %s, и защиты нет" % [you, moves, RuText.plural(moves, "ход", "хода", "ходов")], 1.0, [before.king_sq[mover]])
+
+	var trade: Exchange = _exchange(before, line, mover)
+	if trade.net() >= 90 and not trade.lost.is_empty():
+		var gift: Vector2i = trade.lost[0]
+		var text: String = "%s %s %s на %s" % [you, "свою" if RuText.feminine(gift.x) else "своего", RuText.piece(gift.x, RuText.Case.ACC),
+				ChessRules.square_name(gift.y)]
+		if not trade.won.is_empty():
+			var won: PackedStringArray = PackedStringArray()
+			for item: Vector2i in trade.won:
+				won.append(RuText.piece(item.x, RuText.Case.ACC))
+			text += ", а взамен забрал только %s" % RuText.join(won)
+		return _plan_item(text, 1.0, [gift.y])
+	if trade.promoted >= 0:
+		return _plan_item("%s проход: пешка соперника превращается на %s" % [you, ChessRules.square_name(trade.promoted)], 1.0, [trade.promoted])
+
+	var missed: Exchange = _exchange(before, best_line, 1 - mover)
+	if missed.net() >= 90 and not missed.lost.is_empty():
+		var prize: Vector2i = missed.lost[0]
+		return _plan_item("Материал цел, но %s уцелел%s: %s можно было забрать" % [RuText.owned_on(prize.x, prize.y, not mine),
+				"а" if RuText.feminine(prize.x) else "", "её" if RuText.feminine(prize.x) else "его"], 1.0, [prize.y])
+	return _given_square(after, line, you, mine)
+
+
+## Материал цел: отдано поле, на которое приходит ответ соперника, или время.
+func _given_square(after: ChessRules, line: PackedStringArray, you: String, mine: bool) -> Insight:
+	var reply: int = after.move_from_uci(line[1]) if line.size() > 1 else 0
+	if reply == 0:
+		return _plan_item("Материал цел, но инициатива ушла к сопернику", 1.0, [])
+	var to: int = ChessRules.move_to(reply)
+	var kind: int = after.board[ChessRules.move_from(reply)] & 7
+	if kind == ChessRules.KING:
+		return _plan_item("Материал цел. %s время: соперник спокойно уводит короля" % you, 1.0, [to])
+	if after.board[to] != 0:
+		return _plan_item("По числу фигур всё поровну, но размен на %s выгоден сопернику" % ChessRules.square_name(to), 1.0, [to])
+	var rival: int = after.turn
+	after.make_move(reply)
+	var text: String = "Материал цел. %s поле %s: туда приходит %s" % [you, ChessRules.square_name(to),
+			RuText.whose(kind, not mine) + " " + RuText.piece(kind)]
+	if kind != ChessRules.PAWN and PositionFeatures.is_hole_for(after, to, rival) and PositionFeatures.rel_rank(to, rival) >= 3:
+		text += ", и пешкой %s уже не прогнать" % ("её" if RuText.feminine(kind) else "его")
+	return _plan_item(text, 1.0, [to])
+
+
+# --- Что грозит? -----------------------------------------------------------
+
+func danger_of_check(pos: ChessRules) -> Insight:
+	var names: PackedStringArray = PackedStringArray()
+	var arrows: Array[Vector2i] = []
+	var king: int = pos.king_sq[pos.turn]
+	for from: int in pos.attackers_of(king, 1 - pos.turn):
+		names.append("%s с %s" % [RuText.piece(pos.board[from] & 7), ChessRules.square_name(from)])
+		arrows.append(Vector2i(from, king))
+	var item: Insight = _plan_item("Угроза уже на доске: королю объявил шах %s. Сначала ответь на него: уйди королём, закройся или возьми нападающего"
+			% RuText.join(names), 1.0, [king])
+	item.good = false
+	item.arrows = arrows
+	return item
+
+
+## Угроза, которую соперник исполнит, если пропустить ход. probe — анализ той же позиции с его ходом.
+## good == false — угроза настоящая.
+func danger(pos: ChessRules, now: EngineResult, probe: EngineResult) -> Insight:
+	var passed: ChessRules = pos.null_move_clone()
+	var move: int = passed.move_from_uci(probe.lines[0].best_move()) if passed != null and probe.has_lines() else 0
+	if move == 0:
+		return _plan_item("Прямой угрозы нет", 1.0, [])
+	var pv: PackedStringArray = probe.lines[0].pv
+	var first: String = RuText.rival_move(passed, move)
+	var item: Insight
+	var trade: Exchange = _exchange(passed, pv, pos.turn)
+	var cost: float = now.lines[0].win_percent() - (100.0 - probe.lines[0].win_percent()) if now.has_lines() else 0.0
+	if probe.top_score() > MATE_EDGE:
+		var moves: int = (EngineLine.MATE_SCORE - probe.top_score()) / 10
+		item = _plan_item("Если пропустишь ход — соперник поставит мат в %d %s. %s: %s" % [moves, RuText.plural(moves, "ход", "хода", "ходов"),
+				"Вот он" if moves == 1 else "Начнёт он так", first], 9.0, [pos.king_sq[pos.turn]])
+	elif trade.net() >= 90 and not trade.lost.is_empty() and cost >= 4.0:
+		var victim: Vector2i = trade.lost[0]
+		var text: String = "Если пропустишь ход — соперник заберёт %s" % RuText.owned_on(victim.x, victim.y, true, RuText.Case.ACC)
+		if ChessRules.move_to(move) == victim.y:
+			var from: int = ChessRules.move_from(move)
+			text += ": это сделает %s с %s" % [RuText.piece(passed.board[from] & 7), ChessRules.square_name(from)]
+		else:
+			text += ". Начнёт он так: %s" % first
+		item = _plan_item(text, 7.0, [victim.y])
+	elif cost >= 10.0:
+		item = _plan_item("Если пропустишь ход — соперник сыграет сильно: %s" % first, 5.0, [])
+		var ideas: Array[Insight] = _insights_of_line(passed, pv)
+		if not ideas.is_empty():
+			item.text += " " + _sentence(ideas[0].text)
+	else:
+		item = _plan_item("Прямой угрозы нет: даже если пропустишь ход, соперник ничего не заберёт. Скорее всего он сыграет так: %s" % first, 1.0, [])
+		return item
+	item.good = false
+	item.arrows.append(Vector2i(ChessRules.move_from(move), ChessRules.move_to(move)))
+	return item
+
+
+## Спокойная позиция: шаха нет, взятие не нужно, несколько ходов примерно равны. Такие подмешиваются к ошибкам.
+static func is_quiet(review: MoveReview, analysis: EngineResult) -> bool:
+	if review.category not in [Category.GOOD, Category.EXCELLENT] or analysis == null or analysis.lines.size() < 3 \
+			or review.move_number() < 8 or absi(review.score_before) > 250:
+		return false
+	if analysis.lines[0].win_percent() - analysis.lines[2].win_percent() > 3.0:
+		return false
+	var pos: ChessRules = ChessRules.new(review.before_fen)
+	var best: int = pos.move_from_uci(analysis.lines[0].best_move())
+	return best != 0 and not pos.in_check(pos.turn) and pos.board[ChessRules.move_to(best)] == 0
 
 
 # --- Внимание и план -------------------------------------------------------
@@ -484,47 +713,136 @@ func attention_text(pos: ChessRules, analysis: EngineResult) -> String:
 	return "Стоп. Один ход здесь намного лучше остальных. Прежде чем ходить, пойми, чего хочу я."
 
 
-## Три пункта: главная слабость, худшая фигура, ближайшая цель. Элемент — [заголовок, текст, поля].
+## Кнопка «Объясни план»: главная слабость, худшая фигура, ближайшая цель.
 func explain_plan(pos: ChessRules, analysis: EngineResult) -> Array[Insight]:
 	return [_plan_weakness(pos), _plan_worst_piece(pos), _plan_goal(pos, analysis)]
 
 
 func _plan_weakness(pos: ChessRules) -> Insight:
-	var foe: int = 1 - hero
-	var options: Array[Insight] = []
-	for side: int in [hero, foe] as Array[int]:
-		var mine: bool = side == hero
-		var loose: Dictionary[int, int] = pos.hanging_pieces(side)
-		for sq: int in loose:
-			if loose[sq] >= 100:
-				options.append(_plan_item("%s под боем. %s" % [RuText.owned_at(pos, sq, hero),
-						"Реши это первым делом" if mine else "Проверь, можно ли забрать"], 8.0 + float(loose[sq]) / 200.0, [sq]))
-		if PositionFeatures.back_rank_weak(pos, side):
-			options.append(_plan_item("последняя горизонталь у %s: у короля нет форточки" % ("тебя" if mine else "меня"),
-					5.0, [pos.king_sq[side]]))
-		var king_file: int = pos.king_sq[side] & 7
-		if king_file >= 3 and king_file <= 4 and PositionFeatures.phase_of(pos) != PositionFeatures.Phase.ENDGAME:
-			if pos.fullmove > 7:
-				options.append(_plan_item("%s король застрял в центре. %s" % ["твой" if mine else "мой",
-						"Уводи его в рокировку" if mine else "Вскрывай линии, пока он там"], 5.5, [pos.king_sq[side]]))
-			elif mine:
-				options.append(_plan_item("король пока в центре. Готовь рокировку: выведи коня и слона с её стороны", 3.4, [pos.king_sq[side]]))
-		for sq: int in PositionFeatures.backward_pawns(pos, side):
-			options.append(_plan_item("%s отстала, и защищать её придётся фигурами" % RuText.owned_at(pos, sq, hero), 4.2, [sq]))
-		for sq: int in PositionFeatures.isolated_pawns(pos, side):
-			options.append(_plan_item("%s изолирована: пешки её не поддержат" % RuText.owned_at(pos, sq, hero),
-					4.0 if PositionFeatures.CENTER.has(sq) else 3.2, [sq]))
-		for file: int in PositionFeatures.doubled_files(pos, side):
-			options.append(_plan_item("%s пешки на линии %s сдвоены" % ["твои" if mine else "мои", "abcdefgh"[file]], 3.0, []))
-	for sq: int in range(16, 48):
-		if (pos.board[sq] >> 3) != hero and PositionFeatures.is_outpost(pos, sq, hero) and pos.board[sq] == 0:
-			options.append(_plan_item("поле %s: мои пешки его больше не прикроют, туда просится твой конь" % ChessRules.square_name(sq), 3.8, [sq]))
-	var best: Insight = _plan_item("явных слабостей нет: пешки целы, фигуры под защитой. Улучшай положение фигур", 0.0, [])
-	for option: Insight in options:
-		if option.weight > best.weight:
-			best = option
+	var options: Array[Insight] = _weak_points(pos, hero)
+	options.append_array(_weak_points(pos, 1 - hero))
+	var best: Insight = _heaviest(options)
+	if best == null:
+		best = _plan_item("явных слабостей нет: пешки целы, фигуры под защитой. Улучшай положение фигур", 0.0, [])
 	best.title = "Главная слабость"
 	return best
+
+
+static func _heaviest(options: Array[Insight]) -> Insight:
+	var best: Insight = null
+	for option: Insight in options:
+		if best == null or option.weight > best.weight:
+			best = option
+	return best
+
+
+## Всё, что можно назвать слабым у одной стороны: фигуры под боем, король, пешки, поля.
+func _weak_points(pos: ChessRules, side: int) -> Array[Insight]:
+	var mine: bool = side == hero
+	var options: Array[Insight] = []
+	var loose: Dictionary[int, int] = pos.hanging_pieces(side)
+	for sq: int in loose:
+		if loose[sq] >= 100:
+			options.append(_plan_item("%s под боем. %s" % [RuText.owned_at(pos, sq, hero),
+					"Реши это первым делом" if mine else "Проверь, можно ли забрать"], 8.0 + float(loose[sq]) / 200.0, [sq]))
+	var king: int = pos.king_sq[side]
+	if PositionFeatures.back_rank_weak(pos, side):
+		options.append(_plan_item("последняя горизонталь у %s: у короля нет форточки" % ("тебя" if mine else "меня"), 5.0, [king]))
+	if (king & 7) >= 3 and (king & 7) <= 4 and PositionFeatures.phase_of(pos) != PositionFeatures.Phase.ENDGAME:
+		if pos.fullmove > 7:
+			options.append(_plan_item("%s король застрял в центре. %s" % ["твой" if mine else "мой",
+					"Уводи его в рокировку" if mine else "Вскрывай линии, пока он там"], 5.5, [king]))
+		elif mine:
+			options.append(_plan_item("король пока в центре. Готовь рокировку: выведи коня и слона с её стороны", 3.4, [king]))
+	for sq: int in PositionFeatures.backward_pawns(pos, side):
+		options.append(_plan_item("%s отстала, и защищать её придётся фигурами" % RuText.owned_at(pos, sq, hero), 4.2, [sq]))
+	for sq: int in PositionFeatures.isolated_pawns(pos, side):
+		options.append(_plan_item("%s изолирована: пешки её не поддержат" % RuText.owned_at(pos, sq, hero),
+				4.0 if PositionFeatures.CENTER.has(sq) else 3.2, [sq]))
+	for file: int in PositionFeatures.doubled_files(pos, side):
+		options.append(_plan_item("%s пешки на линии %s сдвоены" % ["твои" if mine else "мои", "abcdefgh"[file]], 3.0, []))
+	if not mine:
+		for sq: int in range(16, 48):
+			if pos.board[sq] == 0 and PositionFeatures.is_outpost(pos, sq, hero):
+				options.append(_plan_item("поле %s: мои пешки его больше не прикроют, туда просится твой конь" % ChessRules.square_name(sq), 3.8, [sq]))
+	return options
+
+
+# --- План после дебюта -----------------------------------------------------
+
+## Короткая карточка на три пункта: своя худшая фигура, слабое место соперника, нужны ли размены.
+func opening_plan(pos: ChessRules, analysis: EngineResult) -> Array[Insight]:
+	return [_plan_worst_piece(pos), _plan_target(pos), _plan_trades(pos, analysis)]
+
+
+## Самое слабое поле или пешка соперника. Без явных слабостей — пешка, которую легче всего атаковать.
+func _plan_target(pos: ChessRules) -> Insight:
+	var foe: int = 1 - hero
+	var options: Array[Insight] = _weak_points(pos, foe)
+	var softest: int = -1
+	var softest_cover: int = 99
+	for sq: int in pos.pieces_of(foe, ChessRules.PAWN):
+		var guards: PackedInt32Array = pos.attackers_of(sq, foe)
+		if guards.size() == 1 and guards[0] == pos.king_sq[foe]:
+			options.append(_plan_item("моя пешка %s рядом с королём: её держит только он. Наведи на неё две фигуры" % ChessRules.square_name(sq), 4.6, [sq]))
+		var cover: int = guards.size() - pos.attackers_of(sq, hero).size()
+		if cover < softest_cover:
+			softest_cover = cover
+			softest = sq
+	var best: Insight = _heaviest(options)
+	if best == null and softest >= 0:
+		best = _plan_item("моя пешка %s: защитников у неё меньше, чем у остальных. Начни давить на неё" % ChessRules.square_name(softest), 1.0, [softest])
+	elif best == null:
+		best = _plan_item("пешек у меня нет, целься в короля", 1.0, [pos.king_sq[foe]])
+	best.title = "Слабое место соперника"
+	return best
+
+
+## Насколько открыт король: чем больше, тем опаснее оставлять на доске ферзей.
+static func _king_exposure(pos: ChessRules, color: int) -> int:
+	var risk: int = 0 if PositionFeatures.has_castled_shape(pos, color) else 2
+	if PositionFeatures.pawn_shield(pos, color) < 2:
+		risk += 1
+	return risk
+
+
+## Выгодны ли размены сейчас: материал, безопасность королей, слабые пешки, простор — в этом порядке.
+func _plan_trades(pos: ChessRules, analysis: EngineResult) -> Insight:
+	var foe: int = 1 - hero
+	var queens: bool = not pos.pieces_of(hero, ChessRules.QUEEN).is_empty() and not pos.pieces_of(foe, ChessRules.QUEEN).is_empty()
+	var ahead: int = pos.material(hero) - pos.material(foe)
+	var score: int = analysis.top_score() if analysis != null and analysis.has_lines() and pos.turn == hero else ahead
+	var risk: int = _king_exposure(pos, hero) - _king_exposure(pos, foe)
+	var my_weak: PackedInt32Array = PositionFeatures.isolated_pawns(pos, hero) + PositionFeatures.backward_pawns(pos, hero)
+	var foe_weak: PackedInt32Array = PositionFeatures.isolated_pawns(pos, foe) + PositionFeatures.backward_pawns(pos, foe)
+	var room: int = PositionFeatures.space(pos, hero) - PositionFeatures.space(pos, foe)
+	var text: String = "размены ничего не решают: материал равный, короли укрыты. Меняй только свою худшую фигуру на мою хорошую"
+	if queens:
+		text = "размен ферзей сейчас ничего не решает: материал равный, короли укрыты. Меняй только свою худшую фигуру на мою хорошую"
+	var squares: Array[int] = []
+	if ahead >= 150 and score > 0:
+		text = "меняйся охотно%s: материала у тебя больше, а с каждым разменом мне труднее запутать игру" % (", ферзей в первую очередь" if queens else "")
+	elif ahead <= -150 and score < 0:
+		text = "размены сейчас против тебя: материала меньше, и каждый приближает проигранное окончание%s" % (". Ферзя оставь, ищи игру против короля" if queens else "")
+	elif queens and risk >= 2:
+		text = "размен ферзей тебе выгоден: твой король укрыт хуже моего, а без ферзя напасть на него мне почти нечем"
+	elif queens and risk <= -2:
+		text = "ферзей не меняй: мой король укрыт хуже твоего, и с ферзём нападать на него намного легче"
+	elif foe_weak.size() > my_weak.size():
+		text = "меняй коней и слонов%s: моя пешка %s слабая, и чем меньше фигур, тем труднее мне её прикрыть" % [
+				", размен ферзей тоже подойдёт" if queens else "", ChessRules.square_name(foe_weak[0])]
+		squares = [foe_weak[0]]
+	elif my_weak.size() > foe_weak.size():
+		text = "лишних разменов избегай%s: твоя пешка %s слабая, в окончании её придётся защищать до конца" % [
+				", ферзей тоже" if queens else "", ChessRules.square_name(my_weak[0])]
+		squares = [my_weak[0]]
+	elif room <= -3:
+		text = "тебе тесно, поэтому разменяй одну-две лёгкие фигуры: остальным станет свободнее%s" % (". Ферзей менять необязательно" if queens else "")
+	elif room >= 3:
+		text = "держи фигуры на доске%s: места у тебя больше, а размены разгрузят мою тесную позицию" % (", ферзей тоже" if queens else "")
+	var item: Insight = _plan_item(text, 1.0, squares)
+	item.title = "Размены"
+	return item
 
 
 static func _plan_item(text: String, weight: float, squares: Array[int]) -> Insight:
@@ -550,16 +868,24 @@ func _plan_worst_piece(pos: ChessRules) -> Insight:
 	if worst >= 0:
 		var moves: int = PositionFeatures.safe_mobility(pos, worst)
 		var target: int = _better_square(pos, worst)
-		var text: String = "%s: %s" % [RuText.piece_at(pos, worst), "ходов нет совсем" if moves == 0
-				else "всего %d %s" % [moves, RuText.plural(moves, "доступное поле", "доступных поля", "доступных полей")]]
+		var kind: int = pos.board[worst] & 7
+		var text: String = "твой %s на %s" % [RuText.piece(kind), ChessRules.square_name(worst)]
+		if RuText.feminine(kind):
+			text = "твоя %s на %s" % [RuText.piece(kind), ChessRules.square_name(worst)]
+		text += ": ходов нет совсем" if moves == 0 \
+				else ": всего %d %s" % [moves, RuText.plural(moves, "доступное поле", "доступных поля", "доступных полей")]
 		if worst_rate >= 1.0:
-			text = "все фигуры при деле. Скромнее других стоит %s" % RuText.piece_at(pos, worst)
+			text = "все фигуры при деле. Скромнее других стоит %s на %s" % [RuText.piece(kind), ChessRules.square_name(worst)]
 		if target >= 0:
-			text += ". Место получше — %s" % ChessRules.square_name(target)
+			text += ". Переведи %s на %s, там свободнее" % ["её" if RuText.feminine(kind) else "его", ChessRules.square_name(target)]
+		elif worst_rate < 1.0:
+			text += {ChessRules.KNIGHT: ". Сразу хорошего поля нет, сначала освободи ему дорогу",
+					ChessRules.BISHOP: ". Открой ему диагональ ходом пешки",
+					ChessRules.ROOK: ". Выведи её на линию, где нет твоих пешек"}.get(kind, "")
 		item = _plan_item(text, 1.0, [worst])
 		if target >= 0:
 			item.arrows.append(Vector2i(worst, target))
-	item.title = "Худшая фигура"
+	item.title = "Твоя худшая фигура"
 	return item
 
 
@@ -632,7 +958,7 @@ func lessons(reviews: Array[MoveReview]) -> Array[Insight]:
 		used.append(id)
 		var title: String = theme.title if theme != null else "Расчёт вариантов"
 		var rule: String = RULES.get(id, "Перед каждым ходом проверь ответ соперника: шахи, взятия, угрозы.")
-		var lesson: Insight = Insight.create(id, title, "Ход %d, %s. %s" % [item.move_number(), item.label, rule],
+		var lesson: Insight = Insight.create(id, title, "Ход %d: %s. %s" % [item.move_number(), item.spoken, rule],
 				theme.skill if theme != null else Insight.TACTICS, false, item.loss)
 		lesson.squares = PackedInt32Array([item.ply])
 		result.append(lesson)
@@ -641,8 +967,8 @@ func lessons(reviews: Array[MoveReview]) -> Array[Insight]:
 		if result.size() >= 3 or used.has(insight.id) or not insight.good:
 			continue
 		used.append(insight.id)
-		var lesson: Insight = Insight.create(insight.id, insight.title, "Ход %d, %s. Это получилось: %s." % [
-				item.move_number(), item.label, insight.text], insight.skill, true, 1.0)
+		var lesson: Insight = Insight.create(insight.id, insight.title, "Ход %d: %s. Это получилось: %s." % [
+				item.move_number(), item.spoken, insight.text], insight.skill, true, 1.0)
 		lesson.squares = PackedInt32Array([item.ply])
 		result.append(lesson)
 	for spare: Array in [
