@@ -4,7 +4,6 @@
 [ext_resource type="Script" path="res://scripts/ui/main_menu.gd" id="2"]
 [ext_resource type="Script" path="res://scripts/ui/engine_badge.gd" id="3"]
 [ext_resource type="Script" path="res://scripts/ui/choice_row.gd" id="4"]
-[ext_resource type="Script" path="res://scripts/ui/strength_control.gd" id="5"]
 [ext_resource type="PackedScene" path="res://scenes/mistakes_page.tscn" id="6"]
 [ext_resource type="PackedScene" path="res://scenes/settings_page.tscn" id="7"]
 
@@ -198,43 +197,6 @@ layout_mode = 2
 custom_minimum_size = Vector2(0, 6)
 layout_mode = 2
 
-[node name="StrengthLabel" type="Label" parent="Margin/Columns/Right/FreePane"]
-theme_type_variation = &"HeadingLabel"
-text = "Сила моих ответов"
-layout_mode = 2
-
-[node name="FreeStrength" type="HBoxContainer" parent="Margin/Columns/Right/FreePane"]
-unique_name_in_owner = true
-script = ExtResource("5")
-theme_override_constants/separation = 16
-layout_mode = 2
-
-[node name="Slider" type="HSlider" parent="Margin/Columns/Right/FreePane/FreeStrength"]
-size_flags_horizontal = 3
-size_flags_vertical = 4
-min_value = 400.0
-max_value = 3000.0
-step = 50.0
-value = 1200.0
-layout_mode = 2
-
-[node name="Value" type="Label" parent="Margin/Columns/Right/FreePane/FreeStrength"]
-custom_minimum_size = Vector2(120, 0)
-theme_type_variation = &"HeadingLabel"
-horizontal_alignment = 2
-text = "1200 Elo"
-layout_mode = 2
-
-[node name="StrengthNote" type="Label" parent="Margin/Columns/Right/FreePane"]
-theme_type_variation = &"MutedLabel"
-autowrap_mode = 3
-text = "Меняет только мои ходы. Твои ходы всегда проверяются на полной силе."
-layout_mode = 2
-
-[node name="G2" type="Control" parent="Margin/Columns/Right/FreePane"]
-custom_minimum_size = Vector2(0, 6)
-layout_mode = 2
-
 [node name="TimeLabel" type="Label" parent="Margin/Columns/Right/FreePane"]
 theme_type_variation = &"HeadingLabel"
 text = "Часы"
@@ -400,37 +362,6 @@ metadata/value = "10+0"
 layout_mode = 2
 
 [node name="G2" type="Control" parent="Margin/Columns/Right/BlitzPane"]
-custom_minimum_size = Vector2(0, 6)
-layout_mode = 2
-
-[node name="StrengthLabel" type="Label" parent="Margin/Columns/Right/BlitzPane"]
-theme_type_variation = &"HeadingLabel"
-text = "Сила моих ответов"
-layout_mode = 2
-
-[node name="BlitzStrength" type="HBoxContainer" parent="Margin/Columns/Right/BlitzPane"]
-unique_name_in_owner = true
-script = ExtResource("5")
-theme_override_constants/separation = 16
-layout_mode = 2
-
-[node name="Slider" type="HSlider" parent="Margin/Columns/Right/BlitzPane/BlitzStrength"]
-size_flags_horizontal = 3
-size_flags_vertical = 4
-min_value = 400.0
-max_value = 3000.0
-step = 50.0
-value = 1200.0
-layout_mode = 2
-
-[node name="Value" type="Label" parent="Margin/Columns/Right/BlitzPane/BlitzStrength"]
-custom_minimum_size = Vector2(120, 0)
-theme_type_variation = &"HeadingLabel"
-horizontal_alignment = 2
-text = "1200 Elo"
-layout_mode = 2
-
-[node name="G3" type="Control" parent="Margin/Columns/Right/BlitzPane"]
 custom_minimum_size = Vector2(0, 6)
 layout_mode = 2
 

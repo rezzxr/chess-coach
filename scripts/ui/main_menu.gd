@@ -12,11 +12,9 @@ const PANES: Dictionary[StringName, StringName] = {
 @onready var _mistakes_button: Button = %Mistakes
 @onready var _free_color: ChoiceRow = %FreeColor
 @onready var _free_time: ChoiceRow = %FreeTime
-@onready var _free_strength: StrengthControl = %FreeStrength
 @onready var _hunt: CheckButton = %Hunt
 @onready var _blitz_color: ChoiceRow = %BlitzColor
 @onready var _blitz_time: ChoiceRow = %BlitzTime
-@onready var _blitz_strength: StrengthControl = %BlitzStrength
 @onready var _mistakes_list: MistakesPage = %MistakesList
 @onready var _settings_page: SettingsPage = %SettingsPage
 
@@ -26,8 +24,6 @@ var _services: AppServices
 func _ready() -> void:
 	_services = AppServices.shared(self)
 	_badge.setup(_services)
-	_free_strength.setup(_services)
-	_blitz_strength.setup(_services)
 	_mistakes_list.setup(_services.xp)
 	_settings_page.setup(_services)
 	_services.xp.changed.connect(_refresh_progress)
@@ -76,13 +72,12 @@ func _refresh_progress() -> void:
 # --- Начало игры -----------------------------------------------------------
 
 func _start_free() -> void:
-	_store({"color": _free_color.value(), "time": _free_time.value(),
-			"opponent_elo": _free_strength.elo(), "hunt": _hunt.button_pressed})
+	_store({"color": _free_color.value(), "time": _free_time.value(), "hunt": _hunt.button_pressed})
 	_open(GameSetup.Mode.FREE, _free_color.value(), _free_time.value())
 
 
 func _start_blitz() -> void:
-	_store({"color": _blitz_color.value(), "blitz_time": _blitz_time.value(), "opponent_elo": _blitz_strength.elo()})
+	_store({"color": _blitz_color.value(), "blitz_time": _blitz_time.value()})
 	_open(GameSetup.Mode.BLITZ, _blitz_color.value(), _blitz_time.value())
 
 

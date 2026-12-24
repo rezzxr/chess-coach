@@ -44,6 +44,6 @@ func refresh() -> void:
 		_bars[skill].value = _xp.skills[skill]
 		_values[skill].text = str(roundi(_xp.skills[skill]))
 		_counts[skill].text = "найдено %d, упущено %d" % [_xp.skill_found[skill], _xp.skill_missed[skill]]
-	var solved: int = _xp.mistakes.size() - _xp.open_mistakes()
+	var solved: int = _xp.total_mistakes() - _xp.open_mistakes()
 	_totals.text = "Разобрано партий: %d\nЛучшая серия ходов без ошибок: %d\nРешено своих ошибок: %d из %d" % [
-			_xp.games_finished, _xp.best_streak, solved, _xp.mistakes.size()]
+			_xp.games_finished, _xp.best_streak, solved, _xp.total_mistakes()]

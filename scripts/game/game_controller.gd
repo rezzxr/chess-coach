@@ -17,6 +17,12 @@ signal training_started(index: int)
 signal training_finished(success: bool, gained: int)
 signal game_over
 signal mistake_saved
+## Ход отменён, партия стоит на прежней позиции.
+signal undone
+## Дебютная база кончилась: пора показать план на три пункта.
+signal opening_plan_ready
+## Скрытая угроза соперника в текущей позиции посчитана.
+signal danger_ready
 ## Флажок упал. side — чей.
 signal flag_fell(side: int)
 ## Охота на зевок: ошибка сыграна, пошёл отсчёт.
@@ -42,6 +48,11 @@ const HUNT_CHANCE: float = 0.3
 const HUNT_REST: int = 12
 ## Потеря шансов, при которой ответ на зевок ещё считается наказанием.
 const HUNT_TOLERANCE: float = 5.0
+## Сколько полуходов между спокойными позициями, отложенными для тренировки.
+const QUIET_REST: int = 10
+## План после дебюта: не раньше этого хода и не позже второго, даже если партия идёт по книге.
+const PLAN_FIRST_MOVE: int = 6
+const PLAN_LAST_MOVE: int = 10
 
 @export var bridge: StockfishBridge
 @export var xp: XPManager
@@ -53,11 +64,12 @@ var training: GameSession
 var training_index: int = -1
 var training_answer_shown: bool = false
 var state: State = State.HERO_TURN
-var opponent_elo: int = 1200
 var pause_on_mistakes: bool = true
 var attention_enabled: bool = true
 ## Блиц: без анализа и подсказок по ходу партии, весь разбор — после неё.
 var blitz: bool = false
+## Доигрывается окончание из своей партии: rezzxr играет без нарочных ошибок.
+var ending: bool = false
 var clock: ChessClock
 var hunt: BlunderHunt = BlunderHunt.new()
 var hunt_enabled: bool = false:
@@ -66,7 +78,7 @@ var hunt_enabled: bool = false:
 		if not value and not hunt.is_running():
 			hunt.disarm()
 		elif value and hunt.phase == BlunderHunt.Phase.OFF:
-			hunt.arm()
+			_arm_hunt()
 
 ## Разбор хода, который сейчас переигрывается, или null.
 var retry: MoveReview
@@ -77,7 +89,12 @@ var _analysis_jobs: Dictionary[int, int] = {}
 var _reply_job: int = -1
 var _game_state: State = State.HERO_TURN
 var _attention_ply: int = -1
+## Растёт при каждой отмене: ответ, запланированный раньше, узнаёт по нему, что опоздал.
+var _reply_ticket: int = 0
 var _reply_scheduled: bool = false
+var _danger_job: int = -1
+## Полуход, на котором показан план после дебюта, или -1.
+var _plan_ply: int = -1
 var _hunt_job: int = -1
 var _hunt_ready_ply: int = 0
 var _hunt_in_time: bool = false
@@ -133,19 +150,19 @@ func is_training() -> bool:
 # --- Начало и конец --------------------------------------------------------
 
 func new_game(hero: int = ChessRules.WHITE, fen: String = ChessRules.START_FEN, new_clock: ChessClock = null,
-		as_blitz: bool = false) -> void:
+		as_blitz: bool = false, as_ending: bool = false) -> void:
 	_leave_training()
 	_reset_jobs()
 	_clear_retry()
 	blitz = as_blitz
+	ending = as_ending
+	_plan_ply = -1
 	_postgame = false
 	clock = new_clock
 	if clock != null:
 		clock.remember_start()
-	hunt.disarm()
+	_arm_hunt()
 	_hunt_ready_ply = BlunderHunt.FIRST_PLY
-	if hunt_enabled and not blitz:
-		hunt.arm()
 	session = GameSession.new(fen, hero)
 	coach.hero = hero
 	_attention_ply = -1
@@ -160,6 +177,15 @@ func resign() -> void:
 	_clear_retry()
 	session.resigned = true
 	_end_game()
+
+
+## Окончание из законченной партии: та же позиция и тот же цвет, соперник — 2500 Elo.
+func play_ending() -> bool:
+	var at: int = session.ending_ply()
+	if at < 0 or is_training():
+		return false
+	new_game(session.hero, session.position_at(at).to_fen(), null, false, true)
+	return true
 
 
 func _end_game() -> void:
@@ -205,9 +231,11 @@ func _advance_postgame() -> void:
 
 func _add_postgame_review(review: MoveReview) -> void:
 	if review.is_hero:
-		xp.register_move(review)
+		_register_move(review, false)
 		if xp.add_mistake(review):
 			mistake_saved.emit()
+		else:
+			_keep_quiet_position(review)
 	postgame_progress.emit(session.reviews.size(), session.ply())
 
 
@@ -229,6 +257,7 @@ func restart_engine(path: String) -> void:
 	match state:
 		State.HERO_TURN:
 			_request_analysis()
+			_prepare_turn()
 		State.CHECKING:
 			_restore_missing_analysis()
 		State.REPLYING:
@@ -245,6 +274,8 @@ func _reset_jobs() -> void:
 	_analysis_jobs.clear()
 	_reply_job = -1
 	_hunt_job = -1
+	_danger_job = -1
+	_reply_ticket += 1
 	_reply_scheduled = false
 
 
@@ -257,9 +288,39 @@ func _continue_from_position() -> void:
 	_request_analysis()
 	if game.is_hero_turn():
 		_set_state(State.HERO_TURN)
-		_raise_attention()
+		_prepare_turn()
 	else:
 		_schedule_reply()
+
+
+# --- Отмена хода -----------------------------------------------------------
+
+func can_undo() -> bool:
+	return active().undo_ply() >= 0
+
+
+## Возвращает партию к последнему решению ученика: на любой стадии, сколько угодно раз.
+## Идущий поиск получает stop, а его запоздавший ответ отбрасывается по номеру задания.
+func undo() -> bool:
+	var game: GameSession = active()
+	var at: int = game.undo_ply()
+	if at < 0:
+		return false
+	_reset_jobs()
+	_clear_retry()
+	game.rewind(at)
+	if not is_training():
+		_postgame = false
+		if clock != null:
+			clock.rewind(at)
+		_rest_hunt()
+		if _plan_ply > at:
+			_plan_ply = -1
+	_attention_ply = -1
+	undone.emit()
+	position_changed.emit(false)
+	_continue_from_position()
+	return true
 
 
 # --- Ход ученика -----------------------------------------------------------
@@ -271,6 +332,9 @@ func can_move() -> bool:
 func play_move(move: int) -> bool:
 	if not can_move() or not active().position.legal_moves().has(move):
 		return false
+	if _danger_job >= 0:
+		bridge.drop(_danger_job)
+		_danger_job = -1
 	if not is_training():
 		_hunt_in_time = hunt.phase == BlunderHunt.Phase.ACTIVE
 		if clock != null:
@@ -317,6 +381,11 @@ func _on_finished(result: EngineResult) -> void:
 		_hunt_job = -1
 		_play_mistake(result)
 		return
+	if result.job_id == _danger_job:
+		_danger_job = -1
+		session.dangers[session.ply()] = result
+		danger_ready.emit()
+		return
 	if not _analysis_jobs.has(result.job_id):
 		return
 	var at: int = _analysis_jobs[result.job_id]
@@ -329,7 +398,7 @@ func _on_finished(result: EngineResult) -> void:
 	_try_review(at)
 	_try_review(at - 1)
 	if at == active().ply() and state == State.HERO_TURN:
-		_raise_attention()
+		_prepare_turn()
 
 
 ## Разбор хода возможен, когда известны оценки позиций до и после него.
@@ -357,11 +426,28 @@ func _try_review(at: int) -> void:
 			_end_game()
 
 
+## Опыт и навыки — один раз за каждый номер хода: отмена не превращается в фабрику опыта.
+func _register_move(review: MoveReview, replayed: bool) -> void:
+	if review.ply <= session.paid_ply and not replayed:
+		return
+	session.paid_ply = maxi(session.paid_ply, review.ply)
+	xp.register_move(review, replayed)
+
+
+## Спокойные позиции своей партии подмешиваются к ошибкам, чтобы тренировка не выдавала ответ.
+func _keep_quiet_position(review: MoveReview) -> void:
+	if review.ply >= session.quiet_ply + QUIET_REST and RezzxrCoach.is_quiet(review, session.analyses.get(review.ply)) \
+			and xp.add_quiet(review):
+		session.quiet_ply = review.ply
+
+
 func _after_hero_review(review: MoveReview) -> void:
 	var replayed: bool = retry != null
-	xp.register_move(review, replayed)
-	if not replayed and xp.add_mistake(review):
+	_register_move(review, replayed)
+	if xp.add_mistake(review):
 		mistake_saved.emit()
+	else:
+		_keep_quiet_position(review)
 	review_ready.emit(review)
 	if hunt.is_running() and review.ply == hunt.ply + 1:
 		_finish_hunt(review)
@@ -391,10 +477,10 @@ func _schedule_reply() -> void:
 		return
 	_reply_scheduled = true
 	var game: GameSession = session
-	var at: int = game.ply()
+	var ticket: int = _reply_ticket
 	await get_tree().create_timer(_reply_pause()).timeout
 	# За время паузы ученик мог взять ход назад или начать новую партию.
-	if not _reply_scheduled or game != active() or game.ply() != at or state != State.REPLYING:
+	if ticket != _reply_ticket or game != active() or state != State.REPLYING:
 		return
 	_reply_scheduled = false
 	if _should_slip():
@@ -404,7 +490,7 @@ func _schedule_reply() -> void:
 
 
 func _request_reply() -> void:
-	_reply_job = bridge.request_reply(session.base_fen, session.uci_moves, opponent_elo, _reply_limit_ms())
+	_reply_job = bridge.request_reply(session.base_fen, session.uci_moves, _reply_limit_ms())
 
 
 ## Живой темп: в блице rezzxr думает по-человечески и ускоряется, когда у него мало времени.
@@ -425,6 +511,18 @@ func _reply_limit_ms() -> int:
 
 
 # --- Охота на зевок --------------------------------------------------------
+
+func _arm_hunt() -> void:
+	hunt.disarm()
+	if hunt_enabled and not blitz and not ending:
+		hunt.arm()
+
+
+## Ход взят назад: охота, если была, прервана и не начнётся сразу же снова.
+func _rest_hunt() -> void:
+	_arm_hunt()
+	_hunt_ready_ply = maxi(_hunt_ready_ply, session.ply() + 2)
+
 
 func _should_slip() -> bool:
 	return hunt.phase == BlunderHunt.Phase.ARMED and not blitz and retry == null and session.ply() >= _hunt_ready_ply \
@@ -447,10 +545,8 @@ func _play_mistake(result: EngineResult) -> void:
 func _finish_hunt(review: MoveReview) -> void:
 	var success: bool = not review.is_bad() and review.loss <= HUNT_TOLERANCE
 	var gained: int = xp.register_hunt(success, _hunt_in_time)
-	hunt.disarm()
+	_arm_hunt()
 	_hunt_ready_ply = session.ply() + HUNT_REST
-	if hunt_enabled:
-		hunt.arm()
 	hunt_finished.emit(success, _hunt_in_time, gained)
 
 
@@ -509,14 +605,12 @@ func start_retry() -> void:
 	session.rewind(review.ply)
 	if clock != null:
 		clock.rewind(review.ply)
-	hunt.disarm()
-	if hunt_enabled:
-		hunt.arm()
-		_hunt_ready_ply = maxi(_hunt_ready_ply, session.ply() + 2)
+	_rest_hunt()
 	position_changed.emit(false)
 	_set_state(State.HERO_TURN)
 	retry_started.emit(retry)
 	_request_analysis()
+	_prepare_turn()
 
 
 func show_answer() -> void:
@@ -533,7 +627,10 @@ func _finish_retry_try(review: MoveReview) -> void:
 		if not review.is_serious() or not pause_on_mistakes:
 			_clear_retry()
 		return
-	var gained: int = xp.register_takeback(true, retry_attempts == 1, answer_shown)
+	# Отменил, ошибся так же и снова исправил — это уже не урок, второй раз не платим.
+	var fresh: bool = not session.fixed_fens.has(review.before_fen)
+	session.fixed_fens[review.before_fen] = true
+	var gained: int = xp.register_takeback(true, retry_attempts == 1 and fresh, answer_shown)
 	_clear_retry()
 	retry_finished.emit(true, gained)
 
@@ -613,6 +710,58 @@ func _restore_missing_analysis() -> void:
 
 
 # --- Подсказки -------------------------------------------------------------
+
+## Позиция ученика посчитана: предупредить о критическом моменте, показать план, искать угрозу.
+func _prepare_turn() -> void:
+	_raise_attention()
+	if blitz or is_training() or is_hunting() or state != State.HERO_TURN or not session.analyses.has(session.ply()):
+		return
+	if _plan_ply < 0 and _is_opening_over():
+		_plan_ply = session.ply()
+		opening_plan_ready.emit()
+	_request_danger()
+
+
+## Дебютная база кончилась, а разбор ошибки не перебиваем: план подождёт следующего хода.
+func _is_opening_over() -> bool:
+	var move: int = session.position.fullmove
+	if session.base_fen != ChessRules.START_FEN or move < PLAN_FIRST_MOVE or retry != null:
+		return false
+	var last: MoveReview = session.last_hero_review()
+	if move < PLAN_LAST_MOVE + 2 and last != null and last.is_bad():
+		return false
+	return move >= PLAN_LAST_MOVE or not coach.book.has_continuation(session.position)
+
+
+func opening_plan() -> Array[Insight]:
+	return coach.opening_plan(session.position, current_analysis())
+
+
+# --- Что грозит ------------------------------------------------------------
+
+func can_ask_danger() -> bool:
+	return state == State.HERO_TURN and not blitz and not is_training() and not is_hunting() and not session.is_over()
+
+
+## Движок смотрит на ту же позицию, но с ходом соперника: так видно, чего он хочет.
+func _request_danger() -> void:
+	if _danger_job >= 0 or session.dangers.has(session.ply()):
+		return
+	var passed: ChessRules = session.position.null_move_clone()
+	if passed == null or not passed.has_legal_move():
+		return
+	_danger_job = bridge.probe_threat(passed.to_fen())
+
+
+## null — ещё считаю.
+func danger() -> Insight:
+	var pos: ChessRules = session.position
+	if pos.in_check(pos.turn):
+		return coach.danger_of_check(pos)
+	if not session.dangers.has(session.ply()) or not session.analyses.has(session.ply()):
+		return null
+	return coach.danger(pos, session.analyses[session.ply()], session.dangers[session.ply()])
+
 
 func _raise_attention() -> void:
 	var game: GameSession = active()

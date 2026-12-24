@@ -22,6 +22,8 @@ const XP_GAME_REVIEWED: int = 40
 ## За короткие сданные партии базовый опыт не начисляется.
 const MIN_PLIES_FOR_GAME_XP: int = 20
 const MAX_MISTAKES: int = 200
+## Спокойные позиции из своих партий, которые подмешиваются к ошибкам.
+const MAX_QUIET: int = 40
 
 const SKILLS: Array[StringName] = [&"opening", &"tactics", &"position", &"endgame"]
 const SKILL_TITLES: Dictionary[StringName, String] = {
@@ -39,7 +41,8 @@ var games_finished: int = 0
 var skills: Dictionary[StringName, float] = {}
 var skill_found: Dictionary[StringName, int] = {}
 var skill_missed: Dictionary[StringName, int] = {}
-## Элементы: fen, played, best, accepted, category, title, theme, solved, attempts, date, hero.
+## Элементы: fen, played, refutation, best, best_line, accepted, category, theme, skill, solved, attempts, date.
+## quiet == true — не ошибка, а спокойная позиция из своей же партии: в счёт ошибок она не идёт.
 var mistakes: Array[Dictionary] = []
 var settings: Dictionary[String, Variant] = {}
 var last_load_error: String = ""
@@ -64,7 +67,7 @@ func _reset() -> void:
 	games_finished = 0
 	mistakes.clear()
 	settings = {
-		"opponent_elo": 1200, "pause_on_mistakes": true, "sound": true, "engine_path": "", "attention": true,
+		"pause_on_mistakes": true, "sound": true, "engine_path": "", "attention": true,
 		"volume": 0.8, "board_theme": Palette.DEFAULT_THEME, "auto_queen": true, "hunt": false,
 		"color": GameSetup.COLOR_WHITE, "time": GameSetup.TIME_NONE, "blitz_time": "3+2"}
 	for skill: StringName in SKILLS:
@@ -211,31 +214,98 @@ func add_mistake(review: MoveReview) -> bool:
 	mistakes.push_front({
 		"fen": review.before_fen,
 		"played": review.uci,
-		"played_label": review.label,
+		"refutation": Array(review.reply_line),
 		"best": review.best_uci,
 		"best_line": Array(review.best_line),
 		"accepted": Array(review.accepted),
 		"category": int(review.category),
 		"theme": theme.title if theme != null else "Расчёт вариантов",
 		"skill": String(theme.skill) if theme != null else "tactics",
-		"hint": review.hint,
-		"score_before": review.score_before,
+		"score_after": review.score_after,
 		"solved": false,
 		"attempts": 0,
 		"date": Time.get_date_string_from_system(),
 	})
-	if mistakes.size() > MAX_MISTAKES:
-		mistakes.resize(MAX_MISTAKES)
+	_trim(false, MAX_MISTAKES)
 	_commit()
 	return true
 
 
+## Спокойная позиция своей партии. Хороших ходов здесь несколько, и ни один не бросается в глаза.
+func add_quiet(review: MoveReview) -> bool:
+	if review.best_uci == "":
+		return false
+	for known: Dictionary in mistakes:
+		if known["fen"] == review.before_fen:
+			return false
+	mistakes.push_front({
+		"fen": review.before_fen, "played": review.uci, "best": review.best_uci, "best_line": Array(review.best_line),
+		"accepted": Array(review.accepted), "category": int(review.category), "skill": "position",
+		"solved": false, "attempts": 0, "date": Time.get_date_string_from_system(), "quiet": true})
+	_trim(true, MAX_QUIET)
+	_commit()
+	return true
+
+
+## Оставляет самые новые записи одного вида.
+func _trim(quiet: bool, limit: int) -> void:
+	var seen: int = 0
+	for i: int in range(mistakes.size()):
+		if is_quiet(i):
+			seen += 1 if quiet else 0
+		else:
+			seen += 0 if quiet else 1
+		if seen > limit:
+			mistakes.remove_at(i)
+			return
+
+
+func is_quiet(index: int) -> bool:
+	return mistakes[index].get("quiet", false) == true
+
+
 func open_mistakes() -> int:
 	var count: int = 0
-	for item: Dictionary in mistakes:
-		if item["solved"] == false:
+	for i: int in mistakes.size():
+		if mistakes[i]["solved"] == false and not is_quiet(i):
 			count += 1
 	return count
+
+
+func total_mistakes() -> int:
+	var count: int = 0
+	for i: int in mistakes.size():
+		count += 0 if is_quiet(i) else 1
+	return count
+
+
+## Порядок решения: нерешённые ошибки вперемешку со спокойными позициями, которых не больше, чем ошибок.
+## Перемешивание постоянное, по самой позиции, поэтому список не прыгает и не выдаёт, где что.
+func training_order() -> PackedInt32Array:
+	var order: Array[int] = []
+	var quiet_left: int = open_mistakes()
+	for i: int in mistakes.size():
+		if mistakes[i]["solved"] == true:
+			continue
+		if is_quiet(i):
+			if quiet_left <= 0:
+				continue
+			quiet_left -= 1
+		order.append(i)
+	order.sort_custom(func(a: int, b: int) -> bool: return hash(mistakes[a]["fen"]) < hash(mistakes[b]["fen"]))
+	return PackedInt32Array(order)
+
+
+## Следующая позиция после index, или -1, когда ошибок не осталось.
+func next_training(index: int) -> int:
+	var order: PackedInt32Array = training_order()
+	if order.is_empty():
+		return -1
+	var here: int = hash(mistakes[index]["fen"]) if index >= 0 and index < mistakes.size() else -1
+	for candidate: int in order:
+		if hash(mistakes[candidate]["fen"]) > here and candidate != index:
+			return candidate
+	return order[0] if order[0] != index else -1
 
 
 ## Возвращает начисленный опыт. Повторное решение уже решённой позиции опыта не даёт.
@@ -244,7 +314,10 @@ func register_mistake_attempt(index: int, solved: bool, answer_shown: bool) -> i
 	var attempts: int = item["attempts"]
 	item["attempts"] = attempts + 1
 	var gained: int = 0
-	if solved and item["solved"] == false and not answer_shown:
+	if solved and is_quiet(index):
+		# Спокойная позиция нужна для честной тренировки, опыта за неё нет.
+		item["solved"] = true
+	elif solved and item["solved"] == false and not answer_shown:
 		item["solved"] = true
 		var skill: StringName = StringName(str(item["skill"]))
 		_shift_skill(skill, true, 1.0)
@@ -315,7 +388,9 @@ func load_progress() -> bool:
 		skill_found[skill] = int(_section(data, "skill_found").get(String(skill), 0))
 		skill_missed[skill] = int(_section(data, "skill_missed").get(String(skill), 0))
 	for key: Variant in _section(data, "settings"):
-		settings[str(key)] = _section(data, "settings")[key]
+		# Ключи прежних версий (например, выбор силы соперника) не переносим.
+		if settings.has(str(key)):
+			settings[str(key)] = _section(data, "settings")[key]
 	var raw_list: Variant = data.get("mistakes", [])
 	if raw_list is Array:
 		for raw: Variant in raw_list:

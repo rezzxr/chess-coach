@@ -26,9 +26,12 @@ func _run() -> void:
 	_principles()
 	_openings()
 	_review_texts()
+	_teaching()
 	_fallback_engine()
 	_xp()
+	_training_list()
 	_session()
+	_undo_stack()
 	_premoves()
 	_clocks()
 	_hunt_choice()
@@ -38,6 +41,7 @@ func _run() -> void:
 	await _download()
 	await _bridge()
 	await _full_game()
+	await _undo_game()
 	await _hunt_game()
 	await _blitz_game()
 	print("\nПройдено: %d, ошибок: %d, время: %.1f с" % [_passed, _failed, float(Time.get_ticks_msec() - started) / 1000.0])
@@ -314,6 +318,114 @@ func _review_texts() -> void:
 	_check(not knight.explanation.contains("Дальше выводи коня"), "совет не повторяется после хода: «%s»" % knight.explanation)
 
 
+# --- Обучение прямо в партии -----------------------------------------------
+
+func _teaching() -> void:
+	_start("Объяснения, наказание, угроза и план")
+	var coach: RezzxrCoach = RezzxrCoach.new()
+	var quiet_open: ChessRules = ChessRules.new()
+	_play(quiet_open, "e2e4 e7e5 g1f3 b8c6")
+	var bishop: MoveReview = coach.review(quiet_open, quiet_open.move_from_uci("f1c4"), _result([_line(30, "f1c4 f8c5")]), _result([_line(-30, "f8c5")]))
+	_check(bishop.explanation.begins_with("Твой слон вышел с f1 на c4 и нацелился на слабую пешку f7 рядом с моим королём"), "слово за слово: «%s»" % bishop.explanation)
+
+	# Конь взял защищённую пешку: разыгрывается три полухода, назван подаренный конь.
+	var fen: String = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
+	var story: Refutation = coach.refute(fen, "f3e5", PackedStringArray(["c6e5", "d2d4", "e5c6", "d4d5"]), PackedStringArray(["f1b5"]), -200)
+	_equal(story.frames.size(), 5, "кадры: до ошибки, после неё и три полухода")
+	_equal(story.steps.size(), 3, "слова к трём полуходам")
+	_equal(story.frames[2].rules.board[ChessRules.square_index("e5")], ChessRules.KNIGHT + ChessRules.BLACK_BIT, "на доске опровержение Stockfish")
+	_check(story.verdict.contains("подарил своего коня на e5") and story.verdict.contains("пешку"), "назван подарок: «%s»" % story.verdict)
+	_equal(story.lost_square, ChessRules.square_index("e5"), "подарок отмечен на доске")
+	_check(story.better.contains("с f1 на b5"), "лучший ход словами: «%s»" % story.better)
+	story = coach.refute("6k1/5ppp/8/8/8/8/r4PPP/1R4K1 w - - 0 1", "b1c1", PackedStringArray(["h7h6", "h2h3"]), PackedStringArray(["b1b8"]), 0)
+	_check(story.verdict.contains("поле h6") and story.lost_square == ChessRules.square_index("h6"), "без потерь названо поле: «%s»" % story.verdict)
+	story = coach.refute("6k1/5ppp/8/8/8/8/r4PPP/1R4K1 w - - 0 1", "b1c1", PackedStringArray(["a2a1", "h2h3", "a1c1"]), PackedStringArray(["b1b8"]), -EngineLine.MATE_SCORE + 20)
+	_check(story.verdict.contains("мат в 2 хода"), "назван мат: «%s»" % story.verdict)
+
+	# Угроза: взятие, мат, пустая и шах.
+	var pos: ChessRules = ChessRules.new("4k3/8/8/8/1b6/2N5/8/4K3 w - - 0 1")
+	var threat: Insight = coach.danger(pos, _result([_line(10, "c3e4 b4e1")]), _result([_line(330, "b4c3 e1d1 e8d7")]))
+	_check(threat.text.begins_with("Если пропустишь ход — соперник заберёт твоего коня на c3") and not threat.good, "угроза словами: «%s»" % threat.text)
+	_equal(threat.arrows, [Vector2i(ChessRules.square_index("b4"), ChessRules.square_index("c3"))] as Array[Vector2i], "стрелка угрозы")
+	threat = coach.danger(pos, _result([_line(0, "c3e4")]), _result([_line(0, "b4c5 e1d1", 1)]))
+	_check(threat.text.contains("мат в 1 ход"), "угроза мата: «%s»" % threat.text)
+	threat = coach.danger(pos, _result([_line(0, "c3e4")]), _result([_line(10, "b4c5 e1d1")]))
+	_check(threat.good and threat.arrows.is_empty() and threat.text.contains("Прямой угрозы нет"), "без угрозы не пугаем: «%s»" % threat.text)
+	threat = coach.danger_of_check(ChessRules.new("4k3/8/8/8/1b6/8/8/4K3 w - - 0 1"))
+	_check(threat.text.contains("слон с b4"), "шах назван: «%s»" % threat.text)
+
+	# План после дебюта.
+	var middle: ChessRules = ChessRules.new("r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7")
+	var plan: Array[Insight] = coach.opening_plan(middle, _result([_line(20, "c1g5")]))
+	_equal(plan.map(func(item: Insight) -> String: return item.title), ["Твоя худшая фигура", "Слабое место соперника", "Размены"], "три пункта плана")
+	for item: Insight in plan:
+		_check(item.text.length() > 20 and not item.text.contains("%"), "%s: «%s»" % [item.title, item.text])
+	var ahead: Insight = coach.opening_plan(ChessRules.new("r1b2rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7"), _result([_line(900, "c1g5")]))[2]
+	_check(ahead.text.contains("Меняйся охотно"), "с перевесом размены хороши: «%s»" % ahead.text)
+	_check(coach.book.has_continuation(ChessRules.new()) and not coach.book.has_continuation(middle.null_move_clone()), "конец дебютной базы виден")
+
+	# С какого места доигрывать окончание.
+	var game: GameSession = GameSession.new()
+	for uci: String in "e2e4 d7d6 d2d4 e7e5 d4e5 d6e5 d1d8 e8d8 g1f3".split(" "):
+		game.push(game.position.move_from_uci(uci))
+	_equal(game.ending_ply(), 8, "окончание — сразу после размена ферзей")
+	game.rewind(6)
+	_equal(game.ending_ply(), -1, "с ферзями окончания ещё нет")
+
+
+## Список «Мои ошибки»: ошибки вперемешку со спокойными позициями и без подсказок.
+func _training_list() -> void:
+	_start("Мои ошибки: без подсказок и вперемешку")
+	DirAccess.remove_absolute(TEST_SAVE)
+	var xp: XPManager = XPManager.new(TEST_SAVE)
+	var fens: PackedStringArray = PackedStringArray()
+	var walk: ChessRules = ChessRules.new()
+	for uci: String in "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 e1g1 g8f6".split(" "):
+		fens.append(walk.to_fen())
+		walk.make_move(walk.move_from_uci(uci))
+	for i: int in fens.size():
+		var review: MoveReview = _fake_review(RezzxrCoach.Category.BLUNDER if i < 3 else RezzxrCoach.Category.GOOD, fens[i])
+		review.reply_line = PackedStringArray(["e7e5", "g1f3"])
+		_check(xp.add_mistake(review) if i < 3 else xp.add_quiet(review), "позиция %d отложена" % i)
+	_check(not xp.add_quiet(_fake_review(RezzxrCoach.Category.GOOD, fens[0])), "одна позиция дважды не нужна")
+	_equal([xp.open_mistakes(), xp.total_mistakes(), xp.mistakes.size()], [3, 3, 8], "спокойные в счёт ошибок не идут")
+	var order: PackedInt32Array = xp.training_order()
+	_equal(order.size(), 6, "на три ошибки — три спокойных позиции")
+	_equal(order, xp.training_order(), "порядок не прыгает")
+	var bad: Dictionary = {}
+	for item: Dictionary in xp.mistakes:
+		if not item.get("quiet", false):
+			bad = item
+	_equal(bad["refutation"], ["e7e5", "g1f3"], "наказание сохранено вместе с позицией")
+	_check(bad.has_all(["fen", "played", "best", "score_after"]), "есть всё, чтобы показать ошибку снова")
+	var shown: String = MistakesPage.describe(bad)
+	_check(shown.contains("ход 1") and not shown.contains("Расч") and not shown.contains(RezzxrCoach.TITLES[bad["category"]]), "в списке нет намёка: «%s»" % shown)
+	var steps: int = 0
+	var index: int = -1
+	while xp.open_mistakes() > 0 and steps < 20:
+		index = xp.next_training(index)
+		_check(index >= 0, "следующая позиция есть")
+		if index < 0:
+			break
+		var gained: int = xp.register_mistake_attempt(index, true, false)
+		_equal(gained, 0 if xp.is_quiet(index) else XPManager.XP_MISTAKE_SOLVED, "опыт только за ошибки")
+		steps += 1
+	_equal([xp.open_mistakes(), xp.next_training(index)], [0, -1], "ошибки решены, тренировка кончилась")
+	var loaded: XPManager = XPManager.new(TEST_SAVE)
+	loaded.load_progress()
+	_equal([loaded.total_mistakes(), loaded.mistakes.size()], [3, 8], "спокойные позиции сохраняются отдельно")
+
+	# Выбор силы из прежней версии не возвращается со старым файлом.
+	var file: FileAccess = FileAccess.open(TEST_SAVE, FileAccess.WRITE)
+	file.store_string("{\"xp\": 5, \"settings\": {\"opponent_elo\": 1200, \"hunt\": true}}")
+	file.close()
+	loaded.load_progress()
+	_check(not loaded.settings.has("opponent_elo") and loaded.settings["hunt"] == true, "старая настройка силы отброшена")
+	DirAccess.remove_absolute(TEST_SAVE)
+	xp.free()
+	loaded.free()
+
+
 # --- Движок ----------------------------------------------------------------
 
 func _fallback_engine() -> void:
@@ -353,8 +465,16 @@ func _bridge() -> void:
 	_equal(result.lines.size(), 3, "три линии")
 	_equal(result.from_stockfish, path != "", "источник анализа указан честно")
 	_equal(bridge.status.is_stockfish, path != "", "статус движка указан честно")
-	print("    ", bridge.status.headline(), ", глубина ", result.depth)
-	_equal(bridge.status.badge(), "Stockfish UCI (до 3000 Elo)" if path != "" else "Резервный движок", "значок движка")
+	print("    ", bridge.status.badge(), ", глубина ", result.depth)
+	_equal(bridge.status.badge(), "rezzxr · Stockfish 2500 Elo" if path != "" else "rezzxr · резервный перебор", "значок движка")
+	if path != "":
+		var sent: PackedStringArray = bridge.status.startup_commands
+		print("    отправлено при запуске: ", ", ".join(sent))
+		_equal(sent.slice(0, 4), PackedStringArray(["uci", "setoption name UCI_LimitStrength value true",
+				"setoption name UCI_Elo value 2500", "setoption name MultiPV value 3"]), "сила выставлена сразу после uci")
+		_equal(bridge.status.warning(), "", "предупреждать не о чем")
+	else:
+		_check(bridge.status.warning().contains("2500 Elo без stockfish.exe недоступны"), "про резерв сказано честно: %s" % bridge.status.warning())
 	_equal(bridge.status.link, EngineStatus.Link.STOCKFISH if path != "" else EngineStatus.Link.MISSING, "состояние связи")
 
 	# Отменённый поиск не должен присылать результат.
@@ -362,7 +482,7 @@ func _bridge() -> void:
 	await create_timer(0.3).timeout
 	bridge.cancel_all()
 	var asked: int = Time.get_ticks_msec()
-	var next: int = bridge.request_reply(ChessRules.START_FEN, PackedStringArray(), 800)
+	var next: int = bridge.request_reply(ChessRules.START_FEN, PackedStringArray())
 	result = await bridge.finished
 	_equal(result.job_id, next, "устаревший поиск отброшен")
 	_check(ChessRules.new().move_from_uci(result.best_move) != 0, "ответ — возможный ход")
@@ -454,6 +574,146 @@ func _session() -> void:
 	_equal(game.ply(), 2, "откат")
 	_equal(game.position.to_fen(), game.position_at(2).to_fen(), "позиция после отката")
 	_check(game.is_hero_turn() and game.is_hero_ply(0) and not game.is_hero_ply(1), "очередь хода")
+
+
+## Всё, что должно вернуться вместе с позицией.
+func _snapshot_of(game: GameSession) -> Array:
+	var pos: ChessRules = game.position
+	return [pos.to_fen(), pos.castling, pos.ep_square, pos.halfmove, pos.fullmove, pos.key, pos.key_history.duplicate(), pos.repetition_count(),
+			pos.last_move(), pos.outcome(), game.captured.duplicate(), game.uci_moves.duplicate(), game.is_over()]
+
+
+## Каждый полуход каждого сценария отменяется назад до начала, а потом играется снова.
+func _undo_stack() -> void:
+	_start("Отмена хода: стек состояний")
+	var scenarios: Array[Array] = [
+		["обычные ходы и взятия", ChessRules.START_FEN, "e2e4 d7d5 e4d5 d8d5 b1c3 d5e5"],
+		["рокировки обеих сторон", ChessRules.START_FEN, "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 e1g1 g8f6 d2d3 e8g8"],
+		["взятие на проходе", ChessRules.START_FEN, "e2e4 a7a6 e4e5 d7d5 e5d6 c7d6"],
+		["превращение со взятием", "1n5k/P7/8/8/8/8/7K/8 w - - 7 40", "a7b8n h8g7 b8c6"],
+		["шах и мат", ChessRules.START_FEN, "e2e4 e7e5 d1h5 b8c6 f1c4 g8f6 h5f7"],
+		["пат", "7k/5Q2/8/6K1/8/8/8/8 w - - 3 60", "f7g6"],
+		["троекратное повторение", ChessRules.START_FEN, "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8"],
+		["правило 50 ходов", "8/8/4k3/8/8/4K3/4R3/8 w - - 99 80", "e3d3"]]
+	for scenario: Array in scenarios:
+		var game: GameSession = GameSession.new(scenario[1])
+		var before: Array[Array] = [_snapshot_of(game)]
+		for uci: String in str(scenario[2]).split(" "):
+			game.push(game.position.move_from_uci(uci))
+			before.append(_snapshot_of(game))
+		var line: PackedStringArray = game.uci_moves.duplicate()
+		var exact: bool = true
+		for at: int in range(line.size() - 1, -1, -1):
+			game.rewind(at)
+			exact = exact and _snapshot_of(game) == before[at] and game.snapshots.size() == at
+		_check(exact, "%s: каждый шаг назад точный" % scenario[0])
+		for uci: String in line:
+			game.push(game.position.move_from_uci(uci))
+		_check(_snapshot_of(game) == before[-1], "%s: после отмены играется так же" % scenario[0])
+
+	var white: GameSession = GameSession.new()
+	_equal(white.undo_ply(), -1, "в начале отменять нечего")
+	for uci: String in ["e2e4", "e7e5", "g1f3"]:
+		white.push(white.position.move_from_uci(uci))
+	_equal(white.undo_ply(), 2, "пока соперник думает — отменяется свой ход")
+	white.push(white.position.move_from_uci("b8c6"))
+	_equal(white.undo_ply(), 2, "после ответа — свой ход вместе с ответом")
+	white.resigned = true
+	_equal(white.undo_ply(), 4, "после сдачи отменяется только сдача")
+	white.rewind(4)
+	_check(not white.is_over() and white.ply() == 4, "партия продолжается")
+	white.push(white.position.move_from_uci("f1c4"))
+	white.resigned = true
+	_equal(white.undo_ply(), 4, "сдался на ходу соперника — возвращается свой ход")
+	var black: GameSession = GameSession.new(ChessRules.START_FEN, ChessRules.BLACK)
+	black.push(black.position.move_from_uci("e2e4"))
+	_equal(black.undo_ply(), -1, "за чёрных первый ход соперника не отменяется")
+
+
+func _until_state(game: GameController, state: GameController.State) -> void:
+	while game.state != state:
+		await game.state_changed
+
+
+## Отмена в живой партии: во время проверки, во время ответа, после ошибки, после мата и сдачи.
+func _undo_game() -> void:
+	_start("Отмена хода: живая партия")
+	DirAccess.remove_absolute(TEST_SAVE)
+	var bridge: StockfishBridge = _new_bridge()
+	var xp: XPManager = XPManager.new(TEST_SAVE)
+	root.add_child(xp)
+	var game: GameController = GameController.new()
+	game.bridge = bridge
+	game.xp = xp
+	game.pause_on_mistakes = false
+	root.add_child(game)
+	bridge.start()
+	var clock: ChessClock = ChessClock.new(600_000)
+	game.new_game(ChessRules.WHITE, ChessRules.START_FEN, clock)
+	_check(not game.can_undo() and not game.undo(), "до первого хода отменять нечего")
+
+	game.play_move(game.session.position.move_from_uci("e2e4"))
+	_equal(game.state, GameController.State.CHECKING, "ход проверяется")
+	_check(game.undo(), "отмена во время проверки")
+	_equal(game.session.position.to_fen(), ChessRules.START_FEN, "начальная позиция")
+	_equal(game.state, GameController.State.HERO_TURN, "снова ход ученика")
+	await create_timer(1.0).timeout
+	_equal([game.session.ply(), game.session.reviews.size()], [0, 0], "запоздавший разбор не пришёл")
+
+	game.play_move(game.session.position.move_from_uci("e2e4"))
+	await _until_state(game, GameController.State.REPLYING)
+	while game._reply_job < 0 and game.state == GameController.State.REPLYING:
+		await process_frame
+	_check(game._reply_job >= 0, "rezzxr считает ответ")
+	_check(game.undo(), "отмена, пока rezzxr думает")
+	_equal(game.session.ply(), 0, "взят назад только ход ученика")
+	await create_timer(2.0).timeout
+	_equal([game.session.ply(), game.state], [0, GameController.State.HERO_TURN], "запоздавший ответ отброшен")
+
+	# Опыт за тот же номер хода второй раз не начисляется.
+	var earned: int = xp.xp
+	for uci: String in ["e2e4", "g1f3", "f1c4"]:
+		game.play_move(game.session.position.move_from_uci(uci))
+		await _until_state(game, GameController.State.HERO_TURN)
+		if uci == "e2e4":
+			_equal(xp.xp, earned, "за повторённый ход опыта нет")
+	_equal(game.session.ply(), 6, "сыграно три хода")
+	_check(game.session.reviews.has(2), "карточка второго хода есть")
+	clock.remaining[0] = 100_000.0
+	for expected: int in [4, 2, 0] as Array[int]:
+		_check(game.undo() and game.session.ply() == expected, "отмена до полухода %d" % expected)
+		_equal(game.session.position.to_fen(), game.session.position_at(expected).to_fen(), "позиция совпала")
+		_check(game.session.last_hero_review() == game.session.reviews.get(expected - 2), "снова видна прежняя карточка")
+	_check(not game.can_undo(), "дальше начала не отмотать")
+	_equal(clock.remaining[0], 600_000.0, "часы вернулись вместе с ходом")
+
+	# Мат, пат и сдача.
+	game.new_game(ChessRules.WHITE, "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1")
+	game.play_move(game.session.position.move_from_uci("a1a8"))
+	await _until_state(game, GameController.State.OVER)
+	_check(game.undo() and game.state == GameController.State.HERO_TURN and not game.session.is_over(), "мат отменён, партия идёт")
+	game.new_game(ChessRules.WHITE, "7k/5Q2/8/6K1/8/8/8/8 w - - 3 60")
+	game.play_move(game.session.position.move_from_uci("f7g6"))
+	await _until_state(game, GameController.State.OVER)
+	var stale: MoveReview = game.session.last_hero_review()
+	_check(stale != null and stale.is_serious(), "пат в выигранной позиции — ошибка")
+	if stale != null:
+		var story: Refutation = game.coach.refute(stale.before_fen, stale.uci, stale.reply_line, stale.best_line, stale.score_after)
+		_check(story.verdict.contains("ничью") and story.frames.size() == 2, "подарена ничья: «%s»" % story.verdict)
+	_check(game.undo() and not game.session.is_over(), "пат отменён")
+	game.resign()
+	_check(game.undo() and game.state == GameController.State.HERO_TURN and game.session.ply() == 0, "сдача отменена")
+
+	# Окончание из своей партии.
+	game.new_game(ChessRules.BLACK, "8/5pk1/8/8/8/8/5PK1/4R3 w - - 0 40")
+	game.resign()
+	_check(game.play_ending() and game.ending and game.session.hero == ChessRules.BLACK, "окончание начато тем же цветом")
+	_equal(game.session.base_fen, "8/5pk1/8/8/8/8/5PK1/4R3 w - - 0 40", "с той же позиции")
+	game.queue_free()
+	bridge.queue_free()
+	xp.queue_free()
+	await process_frame
+	DirAccess.remove_absolute(TEST_SAVE)
 
 
 ## Настоящая партия через GameController: ход, разбор, ответ, зевок, переигровка, «Мои ошибки».
@@ -598,7 +858,10 @@ func _clocks() -> void:
 	game = GameSession.new("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")
 	game.flagged = ChessRules.WHITE
 	_check(game.result_code() == "1/2-1/2" and game.loser() < 0, "просрочка против одинокого короля — ничья")
+	game = GameSession.new()
 	game.push(game.position.move_from_uci("a2a4"))
+	game.flagged = ChessRules.BLACK
+	_check(game.is_over(), "флажок упал после хода")
 	game.rewind(0)
 	_check(not game.is_over(), "переигровка поднимает флажок")
 
@@ -736,6 +999,20 @@ func _scenes() -> void:
 	for path: String in ["res://scenes/main_menu.tscn", "res://scenes/main.tscn", "res://scenes/settings_page.tscn", "res://scenes/mistakes_page.tscn"]:
 		var scene: PackedScene = load(path)
 		_check(scene != null and scene.can_instantiate(), "%s загружается" % path)
+		var state: SceneState = scene.get_state()
+		for i: int in state.get_node_count():
+			var node_name: String = state.get_node_name(i)
+			var suspicious: bool = node_name.contains("Strength") or node_name.contains("Elo")
+			for j: int in state.get_node_property_count(i):
+				var value: Variant = state.get_node_property_value(i, j)
+				suspicious = suspicious or value is String and str(value).contains("Elo")
+				# Ползунок разрешён один: громкость.
+				suspicious = suspicious or state.get_node_property_name(i, j) == &"max_value" and float(value) >= 500.0
+			_check(not suspicious, "%s: %s не выбирает силу игры" % [path, node_name])
+	var xp: XPManager = XPManager.new(TEST_SAVE)
+	for key: String in xp.settings:
+		_check(not key.contains("elo"), "в настройках нет выбора силы: %s" % key)
+	xp.free()
 
 
 # --- Установка Stockfish ---------------------------------------------------

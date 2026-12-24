@@ -2,10 +2,13 @@ class_name MainScreen
 extends Control
 ## Главный экран: связывает доску, тренера и партию. Правила и расчёты живут в других скриптах.
 
-enum Focus { NONE, THREAT, WHY, PLAN, LESSONS, ANSWER }
+## REFUTE — наказание за ошибку разыгрывается на доске, OPENING — план после дебюта.
+enum Focus { NONE, THREAT, WHY, REFUTE, PLAN, OPENING, LESSONS, ANSWER }
 
 const MIN_SIDE_WIDTH: float = 500.0
 const BOARD_CHROME_HEIGHT: float = 112.0
+## Сколько держится один кадр, когда на доске разыгрывается наказание.
+const STORY_SECONDS: float = 1.5
 
 @onready var _controller: GameController = $Controller
 @onready var _board: BoardView = %Board
@@ -16,7 +19,7 @@ const BOARD_CHROME_HEIGHT: float = 112.0
 @onready var _attention_text: Label = %AttentionText
 @onready var _moves: MovesList = %Moves
 @onready var _tabs: TabContainer = %Tabs
-@onready var _strength: StrengthControl = %Strength
+@onready var _undo_button: Button = %Undo
 @onready var _engine_badge: EngineBadge = %EngineBadge
 @onready var _opponent_clock: ClockLabel = %OpponentClock
 @onready var _hero_clock: ClockLabel = %HeroClock
@@ -57,6 +60,14 @@ var _xp_before: int = 0
 var _low_time_warned: bool = false
 var _postgame_done: int = 0
 var _record_copied: bool = false
+## Наказание за ошибку, которое сейчас разыгрывается на доске, и его кадр.
+var _story: Refutation
+var _frame: int = 0
+var _story_ticket: int = 0
+var _opening_plan: Array[Insight] = []
+## План готов, но сейчас на доске разыгрывается наказание: покажем сразу после него.
+var _plan_waiting: bool = false
+var _danger_open: bool = false
 
 
 ## Контроллеру нужны движок и прогресс раньше, чем сработает его _ready.
@@ -76,7 +87,6 @@ func _ready() -> void:
 	_mistakes_page.setup(_xp)
 	_progress_page.setup(_xp)
 	_settings_page.setup(_services)
-	_strength.setup(_services)
 	_engine_badge.setup(_services)
 	_xp.level_up.connect(_on_level_up)
 	_xp.changed.connect(_update_tab_titles)
@@ -105,13 +115,29 @@ func _is_mistakes_mode() -> bool:
 
 
 func _start_game(hero: int, fen: String, time: String) -> void:
+	_forget_game(time)
+	_services.setup.time = time
+	_controller.new_game(hero, fen, _services.setup.make_clock(), _services.setup.mode == GameSetup.Mode.BLITZ)
+	_show_clocks()
+
+
+func _forget_game(time: String) -> void:
 	_time = time
 	_low_time_warned = false
 	_postgame_done = 0
 	_hunt_note = ""
+	_retry_note = ""
+	_plan_waiting = false
+	_lessons.clear()
 	_board.clear_premoves()
-	_services.setup.time = time
-	_controller.new_game(hero, fen, _services.setup.make_clock(), _services.setup.mode == GameSetup.Mode.BLITZ)
+
+
+## Окончание своей партии ещё раз: часов нет, нарочных ошибок тоже.
+func _play_ending() -> void:
+	_forget_game(GameSetup.TIME_NONE)
+	if _services.setup.mode != GameSetup.Mode.MISTAKES:
+		_services.setup.mode = GameSetup.Mode.FREE
+	_controller.play_ending()
 	_show_clocks()
 
 
@@ -133,6 +159,9 @@ func _connect_controller() -> void:
 	_controller.postgame_progress.connect(_on_postgame_progress)
 	_controller.postgame_finished.connect(_on_postgame_finished)
 	_controller.game_over.connect(func() -> void: _xp_before = _xp.xp)
+	_controller.undone.connect(_on_undone)
+	_controller.opening_plan_ready.connect(_on_opening_plan_ready)
+	_controller.danger_ready.connect(_on_danger_ready)
 
 
 func _connect_controls() -> void:
@@ -148,7 +177,7 @@ func _connect_controls() -> void:
 	_settings_page.changed.connect(_on_setting_changed)
 	_services.installer.installed.connect(func(_path: String) -> void: _controller.restart_engine(_services.engine_path()))
 	_new_game_dialog.confirmed.connect(_on_new_game_confirmed)
-	_strength.changed.connect(func(elo: int) -> void: _controller.opponent_elo = elo)
+	_undo_button.pressed.connect(_undo)
 	_hunt_button.toggled.connect(_on_hunt_toggled)
 	_menu_button.pressed.connect(_on_menu_pressed)
 	_plan_button.pressed.connect(func() -> void: _set_focus(Focus.NONE if _focus == Focus.PLAN else Focus.PLAN))
@@ -174,7 +203,6 @@ func _connect_controls() -> void:
 
 
 func _apply_settings() -> void:
-	_controller.opponent_elo = int(_xp.settings["opponent_elo"])
 	_controller.pause_on_mistakes = _xp.settings["pause_on_mistakes"]
 	_controller.attention_enabled = _xp.settings["attention"]
 	_controller.hunt_enabled = _xp.settings["hunt"] == true
@@ -254,7 +282,14 @@ func _board_ply() -> int:
 	return _view_ply
 
 
+func _is_story() -> bool:
+	return _focus == Focus.REFUTE and _story != null
+
+
 func _render_board(animated: bool) -> void:
+	if _is_story():
+		_render_story_board(animated)
+		return
 	var game: GameSession = _controller.active()
 	var shown_ply: int = _board_ply()
 	var pos: ChessRules = game.position if shown_ply == game.ply() else game.position_at(shown_ply)
@@ -278,16 +313,48 @@ func _render_board(animated: bool) -> void:
 			for item: Insight in _controller.plan():
 				_board.add_marks(item.squares, Palette.NOTE)
 				_board.add_arrows(item.arrows, Palette.NOTE, 0.12)
+		Focus.OPENING:
+			_board.add_marks(_opening_plan[0].squares, Palette.NOTE)
+			_board.add_arrows(_opening_plan[0].arrows, Palette.NOTE)
+			_board.add_marks(_opening_plan[1].squares, Palette.IDEA)
 		Focus.ANSWER:
 			_board.add_arrows(_answer_arrows(), Palette.IDEA)
 		Focus.NONE:
 			_annotate_last_move(game, shown_ply)
+			_annotate_danger()
 	_update_eval(shown_ply)
+
+
+## Кадр наказания: позиция и стрелка следующего хода. Красным — соперник и сама ошибка, зелёным — лучший ход.
+func _render_story_board(animated: bool) -> void:
+	var frame: Refutation.Frame = _story.frames[_frame]
+	_board.premoves_visible = false
+	_board.show_position(frame.rules, frame.played, animated)
+	_board.clear_annotations()
+	_update_board_input()
+	_board.set_layers([], [], {})
+	if frame.next != 0:
+		var arrow: Array[Vector2i] = [Vector2i(ChessRules.move_from(frame.next), ChessRules.move_to(frame.next))]
+		_board.add_arrows(arrow, Palette.NOTE if frame.next_is_hero and _frame > 0 else Palette.THREAT, 0.17 if _frame > 0 else 0.12)
+	if _frame == 0 and _story.better_move != 0:
+		var better: Array[Vector2i] = [Vector2i(ChessRules.move_from(_story.better_move), ChessRules.move_to(_story.better_move))]
+		_board.add_arrows(better, Palette.IDEA)
+	if _frame == _story.last_index() and _story.lost_square >= 0:
+		_board.add_marks(PackedInt32Array([_story.lost_square]), Palette.THREAT)
+
+
+func _annotate_danger() -> void:
+	if not _danger_open or not _is_live() or not _controller.can_ask_danger():
+		return
+	var threat: Insight = _controller.danger()
+	if threat != null and not threat.good:
+		_board.add_marks(threat.squares, Palette.THREAT)
+		_board.add_arrows(threat.arrows, Palette.THREAT)
 
 
 ## Своим ходом фигуры берёт ученик, чужим — он же, но уже для премува.
 func _update_board_input() -> void:
-	var live: bool = _is_live() and _board_ply() == _controller.active().ply()
+	var live: bool = _is_live() and _board_ply() == _controller.active().ply() and not _is_story()
 	var waiting: bool = _controller.state in [GameController.State.CHECKING, GameController.State.REPLYING]
 	_board.interactive = live and _controller.can_move()
 	_board.premove_color = _controller.active().hero if live and waiting and not _controller.is_training() else -1
@@ -313,7 +380,9 @@ func _is_hidden(at: int) -> bool:
 
 func _update_eval(at: int) -> void:
 	var game: GameSession = _controller.active()
-	_eval_bar.masked = _is_hidden(at - 1) or _controller.blitz and not game.is_over() and not _controller.is_training()
+	# В тренировке оценка до ответа выдала бы, что здесь есть удар.
+	var unanswered: bool = _controller.is_training() and game.ply() == 0
+	_eval_bar.masked = unanswered or _is_hidden(at - 1) or _controller.blitz and not game.is_over() and not _controller.is_training()
 	if at == game.ply() and game.is_over():
 		var loser: int = game.loser()
 		_eval_bar.set_score(0 if loser < 0 else (-EngineLine.MATE_SCORE if loser == ChessRules.WHITE else EngineLine.MATE_SCORE))
@@ -347,8 +416,15 @@ func _answer_line() -> PackedStringArray:
 func _render_coach() -> void:
 	_coach.begin()
 	var game: GameSession = _controller.active()
-	if _focus == Focus.PLAN:
+	var ask_danger: bool = _is_live() and _focus == Focus.NONE and _controller.can_ask_danger()
+	if ask_danger and _danger_open:
+		_render_danger()
+	if _is_story():
+		_render_story()
+	elif _focus == Focus.PLAN:
 		_render_plan()
+	elif _focus == Focus.OPENING:
+		_render_opening_plan()
 	elif _focus == Focus.LESSONS:
 		_render_lessons()
 	elif _controller.is_training():
@@ -368,9 +444,48 @@ func _render_coach() -> void:
 	else:
 		_coach.add_heading("Смотрю на ход" if _controller.state == GameController.State.CHECKING else "Партия идёт")
 		_coach.add_caption("Разбор появится, как только движок досчитает позицию.")
+	if ask_danger:
+		_coach.add_action(&"danger", "Скрыть угрозу" if _danger_open else "Что грозит?")
+
+
+## Раскрывается только по кнопке: сначала ученик ищет угрозу сам.
+func _render_danger() -> void:
+	var threat: Insight = _controller.danger()
+	_coach.add_subheading("Что грозит", Palette.THREAT if threat != null and not threat.good else Palette.TEXT)
+	_coach.add_text(threat.text if threat != null else "Ещё считаю, секунду…")
+	_coach.add_gap()
+
+
+func _render_story() -> void:
+	_coach.add_heading("Почему не мой ход?")
+	var words: PackedStringArray = _story.steps_until(_frame)
+	if _frame == 0:
+		_coach.add_text("Красная стрелка — твой ход, зелёная — лучший. Сейчас покажу, чем твой ход наказывают.")
+	for i: int in words.size():
+		_coach.add_text("%d. %s" % [i + 1, words[i]])
+	if _frame == _story.last_index():
+		_coach.add_subheading(_story.verdict, Palette.THREAT)
+		_coach.add_text(_story.better)
+		var is_last: bool = _controller.is_training() or _subject() == _controller.session.last_hero_review()
+		if _controller.can_retry() and is_last:
+			_coach.add_action(&"retry", "Ещё раз" if _controller.is_training() else "Переиграть ход", true)
+		_coach.add_action(&"replay", "Показать снова")
+	_coach.add_action(&"back", "Назад к разбору")
+
+
+func _render_opening_plan() -> void:
+	_coach.add_heading("Дебют позади. План")
+	for item: Insight in _opening_plan:
+		_coach.add_point(item)
+	_coach.add_action(&"back", "Понятно", true)
 
 
 func _render_welcome() -> void:
+	if _controller.ending:
+		_coach.add_heading("Доигрываем окончание")
+		_coach.add_text("Это позиция из твоей партии. Выигрывай лучшую, спасай худшую: нарочно ошибаться я не буду.")
+		_coach.add_text("Начни с короля: в окончании он сильная фигура, веди его к центру.", true)
+		return
 	_coach.add_heading("Твой ход" if _controller.active().is_hero_turn() else "Начинаю я")
 	_coach.add_text("Играй как хочешь. После каждого хода я скажу, что изменилось на доске, и сравню твою идею с лучшим вариантом.")
 	if _controller.active().base_fen == ChessRules.START_FEN:
@@ -403,7 +518,7 @@ func _review_heading(review: MoveReview) -> void:
 			Palette.category(review.category), review.score_change_text(),
 			"Оценка до и после хода в пешках, со стороны того, кто ходил.\nГлубина расчёта: %d. Шансы: %d%% → %d%%." % [
 			review.depth, roundi(review.win_before), roundi(review.win_after)])
-	_coach.add_caption("Ход %d. %s" % [review.move_number(), review.label])
+	_coach.add_caption("Ход %d" % review.move_number())
 
 
 ## Ответ rezzxr показывается под разбором хода ученика, чтобы одно не стирало другое.
@@ -415,10 +530,16 @@ func _render_reply(review: MoveReview) -> void:
 	var at: int = game.ply() - 1
 	if game.reviews.has(at):
 		var reply: MoveReview = game.reviews[at]
-		_coach.add_subheading("Мой ответ: %s" % reply.label)
+		_coach.add_subheading("Мой ответ")
 		_coach.add_text(reply.explanation, true)
 	else:
-		_coach.add_subheading("Мой ответ: %s" % RuText.move_label(game.position_at(at), game.moves[at]))
+		_coach.add_subheading("Мой ответ")
+		_coach.add_text(_spoken_move(game, at), true)
+
+
+## «Мой конь прыгнул с g8 на f6.»
+static func _spoken_move(game: GameSession, at: int) -> String:
+	return RuText.capitalize_first(RuText.describe_move(game.position_at(at), game.moves[at], game.hero)) + "."
 
 
 func _review_actions(review: MoveReview) -> void:
@@ -441,7 +562,7 @@ func _review_actions(review: MoveReview) -> void:
 func _render_retry() -> void:
 	var review: MoveReview = _controller.retry
 	_coach.add_heading("Переиграй ход")
-	_coach.add_caption("Ты сыграл: %s. %s." % [review.label, RezzxrCoach.TITLES[review.category]])
+	_coach.add_caption("%s: %s." % [RezzxrCoach.TITLES[review.category], review.spoken])
 	_coach.add_text(review.hint)
 	if _controller.answer_shown:
 		_render_answer(review.before_fen)
@@ -456,24 +577,24 @@ func _render_answer(fen: String) -> void:
 	_coach.add_text(RuText.capitalize_first(RuText.describe_line(ChessRules.new(fen), _answer_line(), _controller.active().hero, 3)) + ".")
 
 
+## До ответа — ни темы, ни оценки, ни намёка, ошибка здесь была или спокойная игра.
 func _render_training() -> void:
 	var item: Dictionary = _xp.mistakes[_controller.training_index]
-	var category: int = item["category"]
+	var quiet: bool = _xp.is_quiet(_controller.training_index)
 	var review: MoveReview = _controller.training.reviews.get(0)
 	if _controller.state == GameController.State.HERO_TURN:
-		_coach.add_heading("Найди ход сильнее")
-		_coach.add_caption("Твоя ошибка от %s. Ты сыграл: %s. %s." % [_plain_date(str(item.get("date", ""))), item.get("played_label", ""), RezzxrCoach.TITLES[category]])
+		_coach.add_heading("Найди лучший ход")
+		_coach.add_caption("%s. Ты играл %s." % [MistakesPage.describe(item), "белыми" if _controller.training.hero == ChessRules.WHITE else "чёрными"])
 		if _focus == Focus.ANSWER or _controller.training_answer_shown:
 			_render_answer(item["fen"])
 		else:
-			_coach.add_text(str(item.get("hint", "")))
+			_coach.add_text("Здесь может быть удар, а может быть обычная спокойная игра. Реши сам, как за доской.")
 			_coach.add_action(&"answer", "Показать ответ")
 	elif review == null:
 		_coach.add_heading("Проверяю ход")
 	else:
-		_coach.add_heading(_training_result, Palette.IDEA if _controller.state == GameController.State.SOLVED else Palette.THREAT,
-				review.score_change_text())
-		_coach.add_caption(review.label)
+		var solved: bool = _controller.state == GameController.State.SOLVED
+		_coach.add_heading(_training_result, Palette.IDEA if solved else Palette.THREAT, review.score_change_text())
 		match _focus:
 			Focus.THREAT:
 				_coach.add_text(review.threat_text)
@@ -481,24 +602,32 @@ func _render_training() -> void:
 				_coach.add_text(review.why)
 			_:
 				_coach.add_text(review.explanation)
+				if solved:
+					_coach.add_text(_training_story(item, quiet), true)
 		if _controller.state == GameController.State.PAUSED:
 			_coach.add_action(&"retry", "Ещё раз", true)
 			if not review.threat_arrows.is_empty():
 				_coach.add_action(&"threat", "Показать угрозу")
 			_coach.add_action(&"why", "Почему не мой ход?")
-		elif _next_mistake() >= 0:
-			_coach.add_action(&"next_mistake", "Следующая ошибка", true)
+		elif solved:
+			if _next_mistake() >= 0:
+				_coach.add_action(&"next_mistake", "Следующая позиция", true)
+			if not quiet and item.has("refutation") and str(item.get("played", "")) != review.uci:
+				_coach.add_action(&"old_mistake", "Чем это кончилось в партии")
 	_coach.add_action(&"leave", "В меню" if _is_mistakes_mode() else "Вернуться к партии")
 
 
-## «2026-12-23» → «23.12.2026».
-static func _plain_date(iso: String) -> String:
-	var parts: PackedStringArray = iso.split("-")
-	return "%s.%s.%s" % [parts[2], parts[1], parts[0]] if parts.size() == 3 else iso
+func _training_story(item: Dictionary, quiet: bool) -> String:
+	if quiet:
+		return "Это была спокойная позиция: ошибки ты здесь не делал, подходило несколько ходов."
+	var pos: ChessRules = ChessRules.new(item["fen"])
+	var played: int = pos.move_from_uci(str(item.get("played", "")))
+	var category: int = item["category"]
+	return "" if played == 0 else "В партии здесь было хуже. %s: %s." % [RezzxrCoach.TITLES[category], RuText.describe_move(pos, played, pos.turn)]
 
 
 func _render_plan() -> void:
-	_coach.add_heading("План")
+	_coach.add_heading("План на эту позицию")
 	for item: Insight in _controller.plan():
 		_coach.add_point(item)
 	_coach.add_action(&"back", "Назад")
@@ -513,7 +642,7 @@ func _render_game_over() -> void:
 		return
 	var last: MoveReview = game.last_hero_review()
 	if last != null and not game.resigned and not _controller.blitz:
-		_coach.add_subheading("Последний ход: %s" % last.label)
+		_coach.add_subheading("Твой последний ход")
 		_coach.add_text(last.explanation, true)
 	if not game.hero_history.is_empty():
 		_coach.add_action(&"lessons", "Разобрать партию", true)
@@ -527,13 +656,19 @@ func _render_game_over() -> void:
 func _render_lessons() -> void:
 	_coach.add_heading("Три урока партии")
 	_coach.add_counts(_controller.session.category_counts())
-	_coach.add_gap()
+	var ending: int = _controller.session.ending_ply()
+	if ending >= 0:
+		_coach.add_caption("Окончание началось на ходу %d: его можно сыграть заново." % _controller.session.position_at(ending).fullmove)
+	else:
+		_coach.add_gap()
 	for item: Insight in _lessons:
 		var at: int = item.squares[0] if not item.squares.is_empty() else -1
 		var on_board: bool = at >= 0 and _controller.session.reviews.has(at) \
-				and item.text.contains(_controller.session.reviews[at].label)
+				and item.text.contains(_controller.session.reviews[at].spoken)
 		_coach.add_point(item, "На доске" if on_board else "")
-	_coach.add_action(&"new_game", "Новая партия", true)
+	if ending >= 0:
+		_coach.add_action(&"ending", "Доиграть окончание отсюда" if ending > 0 else "Начать окончание заново", true)
+	_coach.add_action(&"new_game", "Новая партия", ending < 0)
 	if _xp.open_mistakes() > 0:
 		_coach.add_action(&"next_mistake", "Решать мои ошибки")
 	_coach.add_action(&"back", "К итогу партии")
@@ -546,9 +681,29 @@ func _on_action(id: StringName) -> void:
 		&"threat":
 			_set_focus(Focus.THREAT)
 		&"why":
-			_set_focus(Focus.WHY)
+			var review: MoveReview = _subject()
+			if review != null and review.is_bad():
+				_open_story(_controller.coach.refute(review.before_fen, review.uci, review.reply_line, review.best_line, review.score_after))
+			else:
+				_set_focus(Focus.WHY)
+		&"old_mistake":
+			var item: Dictionary = _xp.mistakes[_controller.training_index]
+			_open_story(_controller.coach.refute(item["fen"], item["played"], PackedStringArray(item.get("refutation", [])),
+					PackedStringArray(item.get("best_line", [])), int(item.get("score_after", 0))))
+		&"replay":
+			_open_story(_story)
+		&"danger":
+			_danger_open = not _danger_open
+			_render()
+		&"ending":
+			_play_ending()
 		&"back":
-			_set_focus(Focus.NONE)
+			_focus = Focus.NONE
+			if _plan_waiting and _is_live() and _controller.can_move():
+				_plan_waiting = false
+				_on_opening_plan_ready()
+			else:
+				_render()
 		&"retry":
 			_retry_note = ""
 			_controller.start_retry()
@@ -580,14 +735,62 @@ func _on_action(id: StringName) -> void:
 				_on_solve_requested(index)
 
 
-## Следующая нерешённая ошибка по кругу, или -1.
+## Следующая позиция для решения: ошибки идут вперемешку со спокойными. -1 — ошибок не осталось.
 func _next_mistake() -> int:
-	var count: int = _xp.mistakes.size()
-	for step: int in range(1, count + 1):
-		var index: int = (maxi(_controller.training_index, -1) + step) % count
-		if _xp.mistakes[index]["solved"] == false and index != _controller.training_index:
-			return index
-	return -1
+	return _xp.next_training(_controller.training_index)
+
+
+## Разыгрывает наказание с первого кадра. Любой другой экран тренера останавливает показ.
+func _open_story(story: Refutation) -> void:
+	_story = story
+	_frame = 0
+	_focus = Focus.REFUTE
+	_render()
+	_story_ticket += 1
+	var ticket: int = _story_ticket
+	while _frame < _story.last_index():
+		await get_tree().create_timer(STORY_SECONDS).timeout
+		if ticket != _story_ticket or not _is_story():
+			return
+		_frame += 1
+		_render_board(true)
+		_render_coach()
+		_sfx.play(&"move")
+
+
+func _on_opening_plan_ready() -> void:
+	if not _is_live() or _focus not in [Focus.NONE, Focus.OPENING]:
+		_plan_waiting = true
+		return
+	_opening_plan = _controller.opening_plan()
+	_set_focus(Focus.OPENING)
+
+
+func _on_danger_ready() -> void:
+	if _danger_open and _is_live() and _focus == Focus.NONE:
+		_render()
+
+
+# --- Отмена хода -----------------------------------------------------------
+
+func _undo() -> void:
+	if _controller.can_undo():
+		_board.clear_premoves()
+		_controller.undo()
+
+
+## Всё, что говорило об отменённом ходе, убирается с доски и из карточки.
+func _on_undone() -> void:
+	_story = null
+	_retry_note = ""
+	_hunt_note = ""
+	_plan_waiting = false
+	_record_copied = false
+	_lessons.clear()
+	_hunt_box.hide()
+	_attention.hide()
+	_board.clear_user_marks()
+	_sfx.play(&"premove_cancel")
 
 
 func _on_point(insight: Insight) -> void:
@@ -664,8 +867,10 @@ func _on_setting_changed(key: String) -> void:
 # --- События партии --------------------------------------------------------
 
 func _on_state_changed(state: GameController.State) -> void:
+	_undo_button.disabled = not _controller.can_undo()
 	_resign_button.disabled = _controller.is_training() or state == GameController.State.OVER
-	_plan_button.disabled = state != GameController.State.HERO_TURN or _controller.active().is_over()
+	# В тренировке план выдал бы тему позиции.
+	_plan_button.disabled = state != GameController.State.HERO_TURN or _controller.active().is_over() or _controller.is_training()
 	if not _is_live():
 		_update_turn_line()
 		return
@@ -691,7 +896,7 @@ func _fire_premove() -> void:
 func _update_turn_line() -> void:
 	var text: String = ""
 	if not _is_live():
-		text = "Просмотр хода. Нажми на доску, чтобы вернуться"
+		text = "Просмотр. Нажми на доску, чтобы вернуться"
 	else:
 		match _controller.state:
 			GameController.State.HERO_TURN:
@@ -722,7 +927,11 @@ func _on_position_changed(animated: bool) -> void:
 		_board.set_flipped(game.hero == ChessRules.BLACK)
 		_eval_bar.set_flipped(_board.flipped)
 	_view_ply = game.ply()
-	_focus = Focus.NONE
+	_danger_open = false
+	_undo_button.disabled = not _controller.can_undo()
+	# Мой ответ пришёл посреди показа наказания: досматриваем, доска обновится по кнопке «Назад».
+	if not (_is_story() and animated and game.is_hero_turn()):
+		_focus = Focus.NONE
 	_render(animated)
 	if animated:
 		_board.clear_user_marks()
@@ -758,7 +967,7 @@ func _on_review_ready(review: MoveReview) -> void:
 	if _is_live():
 		_render_board(false)
 		_render_coach()
-		if not _is_hidden(review.ply):
+		if not _is_hidden(review.ply) and not _is_story():
 			_board.flash_badge(ChessRules.move_to(review.move), review.category)
 	_show_moves()
 
@@ -804,9 +1013,6 @@ func _show_clocks() -> void:
 	var timed: bool = _controller.clock != null and not _controller.is_training()
 	_opponent_clock.visible = timed
 	_hero_clock.visible = timed
-	# В строке соперника не хватает места на всё сразу, а в блице силу на ходу не меняют.
-	%StrengthLabel.visible = not timed
-	_strength.visible = not (timed and _controller.blitz)
 	_hunt_button.visible = not _controller.blitz
 	_plan_button.visible = not _controller.blitz
 	_update_clocks()
@@ -843,6 +1049,7 @@ func _on_hunt_started() -> void:
 	_hunt_bar.value = BlunderHunt.SECONDS
 	_hunt_box.show()
 	_attention.hide()
+	_focus = Focus.NONE
 	_sfx.play(&"hunt")
 	_render()
 
@@ -869,7 +1076,7 @@ func _on_hunt_finished(success: bool, in_time: bool, gained: int) -> void:
 func _render_hunt() -> void:
 	var game: GameSession = _controller.session
 	_coach.add_heading("Охота на зевок", Palette.NOTE)
-	_coach.add_caption("Мой ход: %s" % RuText.move_label(game.position_at(game.ply() - 1), game.moves[-1]))
+	_coach.add_caption(_spoken_move(game, game.ply() - 1))
 	_coach.add_text("Этот ход — ошибка, и сделал я её нарочно. Посмотри, что он бросил без защиты, какую линию открыл и какой у тебя есть шах или взятие.")
 	_coach.add_text("Оценку и подсказки я пока спрятал. Ответишь вовремя и точно — получишь %d опыта." % XPManager.XP_HUNT, true)
 
@@ -934,7 +1141,9 @@ func _input(event: InputEvent) -> void:
 	var focused: Control = get_viewport().gui_get_focus_owner()
 	if focused is LineEdit or focused is Range:
 		return
-	if event.is_action("ui_left"):
+	if _is_undo_key(event as InputEventKey):
+		_undo()
+	elif event.is_action("ui_left"):
 		_go_to(_view_ply - 1)
 	elif event.is_action("ui_right"):
 		_go_to(_view_ply + 1)
@@ -944,3 +1153,13 @@ func _input(event: InputEvent) -> void:
 	else:
 		return
 	get_viewport().set_input_as_handled()
+
+
+## Ctrl+Z и Backspace. Удержание клавиши партию не разматывает: один шаг — одно нажатие.
+## В русской раскладке клавиша Z называется иначе, поэтому смотрим и на её место.
+static func _is_undo_key(key: InputEventKey) -> bool:
+	if key.echo:
+		return false
+	if key.keycode == KEY_BACKSPACE:
+		return true
+	return key.is_command_or_control_pressed() and (key.keycode == KEY_Z or key.keycode > 127 and key.physical_keycode == KEY_Z)
