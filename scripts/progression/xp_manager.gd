@@ -16,6 +16,8 @@ const XP_GOOD: int = 4
 const XP_BOOK: int = 3
 const XP_TAKEBACK: int = 25
 const XP_MISTAKE_SOLVED: int = 30
+## Охота на зевок: вдвое больше, чем за исправленную ошибку.
+const XP_HUNT: int = XP_TAKEBACK * 2
 const XP_GAME_REVIEWED: int = 40
 ## За короткие сданные партии базовый опыт не начисляется.
 const MIN_PLIES_FOR_GAME_XP: int = 20
@@ -42,6 +44,8 @@ var mistakes: Array[Dictionary] = []
 var settings: Dictionary[String, Variant] = {}
 var last_load_error: String = ""
 
+var _loaded: bool = false
+
 
 func _init(path: String = SAVE_PATH) -> void:
 	save_path = path
@@ -49,7 +53,8 @@ func _init(path: String = SAVE_PATH) -> void:
 
 
 func _ready() -> void:
-	load_progress()
+	if not _loaded:
+		load_progress()
 
 
 func _reset() -> void:
@@ -58,7 +63,10 @@ func _reset() -> void:
 	best_streak = 0
 	games_finished = 0
 	mistakes.clear()
-	settings = {"opponent_elo": 1200, "pause_on_mistakes": true, "sound": true, "engine_path": "", "attention": true}
+	settings = {
+		"opponent_elo": 1200, "pause_on_mistakes": true, "sound": true, "engine_path": "", "attention": true,
+		"volume": 0.8, "board_theme": Palette.DEFAULT_THEME, "auto_queen": true, "hunt": false,
+		"color": GameSetup.COLOR_WHITE, "time": GameSetup.TIME_NONE, "blitz_time": "3+2"}
 	for skill: StringName in SKILLS:
 		skills[skill] = SKILL_START
 		skill_found[skill] = 0
@@ -144,6 +152,16 @@ func register_takeback(success: bool, first_try: bool, answer_shown: bool) -> in
 	if not success or not first_try or answer_shown:
 		return 0
 	var gained: int = _gain(XP_TAKEBACK, "Ошибка исправлена с первой попытки")
+	_commit()
+	return gained
+
+
+## Наказал нарочную ошибку rezzxr. Платим только за ответ, сделанный до конца отсчёта.
+func register_hunt(success: bool, in_time: bool) -> int:
+	if not success or not in_time:
+		return 0
+	var gained: int = _gain(XP_HUNT, "Зевок пойман вовремя")
+	_shift_skill(Insight.TACTICS, true, 1.0)
 	_commit()
 	return gained
 
@@ -276,6 +294,7 @@ static func _plain(source: Dictionary) -> Dictionary:
 
 
 func load_progress() -> bool:
+	_loaded = true
 	_reset()
 	last_load_error = ""
 	if not FileAccess.file_exists(save_path):

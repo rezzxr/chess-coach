@@ -7,10 +7,7 @@ enum Focus { NONE, THREAT, WHY, PLAN, LESSONS, ANSWER }
 const MIN_SIDE_WIDTH: float = 500.0
 const BOARD_CHROME_HEIGHT: float = 112.0
 
-@onready var _bridge: StockfishBridge = $Bridge
-@onready var _xp: XPManager = $Xp
 @onready var _controller: GameController = $Controller
-@onready var _sfx: Sfx = $Sfx
 @onready var _board: BoardView = %Board
 @onready var _eval_bar: EvalBar = %EvalBar
 @onready var _player_bar: PlayerBar = %PlayerBar
@@ -19,9 +16,15 @@ const BOARD_CHROME_HEIGHT: float = 112.0
 @onready var _attention_text: Label = %AttentionText
 @onready var _moves: MovesList = %Moves
 @onready var _tabs: TabContainer = %Tabs
-@onready var _strength: HSlider = %Strength
-@onready var _strength_value: Label = %StrengthValue
-@onready var _engine_line: Label = %EngineLine
+@onready var _strength: StrengthControl = %Strength
+@onready var _engine_badge: EngineBadge = %EngineBadge
+@onready var _opponent_clock: ClockLabel = %OpponentClock
+@onready var _hero_clock: ClockLabel = %HeroClock
+@onready var _hunt_button: Button = %Hunt
+@onready var _hunt_box: VBoxContainer = %HuntBox
+@onready var _hunt_text: Label = %HuntText
+@onready var _hunt_bar: ProgressBar = %HuntBar
+@onready var _menu_button: Button = %Menu
 @onready var _turn_line: Label = %TurnLine
 @onready var _mistakes_page: MistakesPage = %MistakesPage
 @onready var _progress_page: ProgressPage = %ProgressPage
@@ -31,6 +34,9 @@ const BOARD_CHROME_HEIGHT: float = 112.0
 @onready var _resign_button: Button = %Resign
 @onready var _layer_row: HFlowContainer = %Layers
 
+var _services: AppServices
+var _xp: XPManager
+var _sfx: Sfx
 var _focus: Focus = Focus.NONE
 ## Сколько полуходов сыграно в показанной позиции. Равно ply() — смотрим текущую.
 var _view_ply: int = 0
@@ -39,7 +45,28 @@ var _lessons: Array[Insight] = []
 var _training_result: String = ""
 var _retry_note: String = ""
 var _resign_armed: bool = false
+var _menu_armed: bool = false
+var _time: String = GameSetup.TIME_NONE
+## Итог охоты на зевок: показывается над разбором ответного хода.
+var _hunt_note: String = ""
+var _hunt_note_color: Color = Palette.IDEA
+## Премув уже виден на доске, поэтому его ход не анимируется.
+var _firing_premove: bool = false
+## Опыт до разбора блица: в конце показываем, сколько принесла вся партия.
+var _xp_before: int = 0
+var _low_time_warned: bool = false
+var _postgame_done: int = 0
 var _record_copied: bool = false
+
+
+## Контроллеру нужны движок и прогресс раньше, чем сработает его _ready.
+func _enter_tree() -> void:
+	_services = AppServices.shared(self)
+	_xp = _services.xp
+	_sfx = _services.sfx
+	var controller: GameController = $Controller
+	controller.bridge = _services.bridge
+	controller.xp = _xp
 
 
 func _ready() -> void:
@@ -48,51 +75,85 @@ func _ready() -> void:
 	_player_bar.setup(_xp)
 	_mistakes_page.setup(_xp)
 	_progress_page.setup(_xp)
-	_settings_page.setup(_xp)
+	_settings_page.setup(_services)
+	_strength.setup(_services)
+	_engine_badge.setup(_services)
 	_xp.level_up.connect(_on_level_up)
 	_xp.changed.connect(_update_tab_titles)
 	_apply_settings()
 	_update_tab_titles()
 	get_viewport().size_changed.connect(_fit_board)
 	_fit_board()
-	_settings_page.show_connecting()
-	_engine_line.text = "Запускаю движок…"
-	_bridge.start(str(_xp.settings["engine_path"]))
-	_controller.new_game()
+	_start_from_menu()
 	if _xp.last_load_error != "":
 		_attention_text.text = _xp.last_load_error
 		_attention.show()
 
 
+## Режим, цвет и часы выбраны в меню. Сцена, открытая напрямую, начинает обычную партию.
+func _start_from_menu() -> void:
+	var setup: GameSetup = _services.setup
+	if setup.mode == GameSetup.Mode.MISTAKES and _services.mistake_index >= 0 and _services.mistake_index < _xp.mistakes.size():
+		_controller.start_training(_services.mistake_index)
+		_show_clocks()
+		return
+	_start_game(setup.hero, setup.fen, setup.time)
+
+
+func _is_mistakes_mode() -> bool:
+	return _services.setup.mode == GameSetup.Mode.MISTAKES
+
+
+func _start_game(hero: int, fen: String, time: String) -> void:
+	_time = time
+	_low_time_warned = false
+	_postgame_done = 0
+	_hunt_note = ""
+	_board.clear_premoves()
+	_services.setup.time = time
+	_controller.new_game(hero, fen, _services.setup.make_clock(), _services.setup.mode == GameSetup.Mode.BLITZ)
+	_show_clocks()
+
+
 func _connect_controller() -> void:
-	_bridge.status_changed.connect(_on_status_changed)
 	_controller.state_changed.connect(_on_state_changed)
 	_controller.position_changed.connect(_on_position_changed)
 	_controller.analysis_updated.connect(_on_analysis_updated)
 	_controller.review_ready.connect(_on_review_ready)
 	_controller.attention_raised.connect(_on_attention)
-	_controller.retry_started.connect(func(_review: MoveReview) -> void: _set_focus(Focus.NONE))
+	_controller.retry_started.connect(_on_retry_started)
 	_controller.retry_finished.connect(_on_retry_finished)
 	_controller.training_started.connect(_on_training_started)
 	_controller.training_finished.connect(_on_training_finished)
 	_controller.game_over.connect(_on_game_over)
+	_controller.flag_fell.connect(func(_side: int) -> void: _board.clear_premoves())
+	_controller.hunt_started.connect(_on_hunt_started)
+	_controller.hunt_expired.connect(_on_hunt_expired)
+	_controller.hunt_finished.connect(_on_hunt_finished)
+	_controller.postgame_progress.connect(_on_postgame_progress)
+	_controller.postgame_finished.connect(_on_postgame_finished)
+	_controller.game_over.connect(func() -> void: _xp_before = _xp.xp)
 
 
 func _connect_controls() -> void:
 	_board.move_requested.connect(_on_move_requested)
 	_board.blocked_click.connect(_go_live)
+	_board.premoves_changed.connect(func(_count: int) -> void: _update_turn_line())
+	_board.premoves_cancelled.connect(func() -> void: _sfx.play(&"premove_cancel"))
 	_coach.action_pressed.connect(_on_action)
 	_coach.point_pressed.connect(_on_point)
 	_moves.ply_selected.connect(_go_to)
 	_mistakes_page.solve_requested.connect(_on_solve_requested)
 	_settings_page.engine_path_changed.connect(_on_engine_path_changed)
-	_settings_page.option_changed.connect(_on_option_changed)
+	_settings_page.changed.connect(_on_setting_changed)
+	_services.installer.installed.connect(func(_path: String) -> void: _controller.restart_engine(_services.engine_path()))
 	_new_game_dialog.confirmed.connect(_on_new_game_confirmed)
-	_strength.value_changed.connect(_on_strength_changed)
-	_strength.drag_ended.connect(func(_changed: bool) -> void: _xp.set_setting("opponent_elo", int(_strength.value)))
+	_strength.changed.connect(func(elo: int) -> void: _controller.opponent_elo = elo)
+	_hunt_button.toggled.connect(_on_hunt_toggled)
+	_menu_button.pressed.connect(_on_menu_pressed)
 	_plan_button.pressed.connect(func() -> void: _set_focus(Focus.NONE if _focus == Focus.PLAN else Focus.PLAN))
 	_resign_button.pressed.connect(_on_resign_pressed)
-	%NewGame.pressed.connect(_new_game_dialog.open)
+	%NewGame.pressed.connect(_open_new_game_dialog)
 	var steps: Dictionary[StringName, Callable] = {
 		&"first": func() -> void: _go_to(0),
 		&"prev": func() -> void: _go_to(_view_ply - 1),
@@ -116,9 +177,9 @@ func _apply_settings() -> void:
 	_controller.opponent_elo = int(_xp.settings["opponent_elo"])
 	_controller.pause_on_mistakes = _xp.settings["pause_on_mistakes"]
 	_controller.attention_enabled = _xp.settings["attention"]
-	_sfx.enabled = _xp.settings["sound"]
-	_strength.set_value_no_signal(_controller.opponent_elo)
-	_update_strength_text()
+	_controller.hunt_enabled = _xp.settings["hunt"] == true
+	_hunt_button.set_pressed_no_signal(_controller.hunt_enabled)
+	_board.auto_queen = _xp.settings["auto_queen"] == true
 
 
 ## Доска занимает всю высоту, но не вытесняет колонку тренера.
@@ -162,14 +223,21 @@ func _flip() -> void:
 func _render(animated: bool = false) -> void:
 	_render_board(animated)
 	_render_coach()
-	_moves.show_game(_controller.active(), _view_ply)
+	_show_moves()
 	_update_turn_line()
+
+
+func _show_moves() -> void:
+	var hidden: int = _controller.hunt.ply if _controller.is_hunting() else -1
+	_moves.show_game(_controller.active(), _view_ply, hidden)
 
 
 ## Разбор, о котором сейчас говорит тренер: последний ход ученика или выбранный в записи.
 func _subject() -> MoveReview:
 	var game: GameSession = _controller.active()
 	if _is_live():
+		if _controller.is_hunting():
+			return null
 		for at: int in [game.ply() - 1, game.ply() - 2] as Array[int]:
 			if game.reviews.has(at) and game.reviews[at].is_hero:
 				return game.reviews[at]
@@ -191,9 +259,10 @@ func _render_board(animated: bool) -> void:
 	var shown_ply: int = _board_ply()
 	var pos: ChessRules = game.position if shown_ply == game.ply() else game.position_at(shown_ply)
 	var move: int = game.moves[shown_ply - 1] if shown_ply > 0 else 0
-	_board.show_position(pos, move, animated)
+	_board.premoves_visible = shown_ply == game.ply()
+	_board.show_position(pos, move, animated, _firing_premove)
 	_board.clear_annotations()
-	_board.interactive = shown_ply == game.ply() and _is_live() and _controller.can_move()
+	_update_board_input()
 	BoardLayers.apply(_board, pos, _layers, game.hero)
 	var subject: MoveReview = _subject()
 	match _focus:
@@ -216,25 +285,38 @@ func _render_board(animated: bool) -> void:
 	_update_eval(shown_ply)
 
 
+## Своим ходом фигуры берёт ученик, чужим — он же, но уже для премува.
+func _update_board_input() -> void:
+	var live: bool = _is_live() and _board_ply() == _controller.active().ply()
+	var waiting: bool = _controller.state in [GameController.State.CHECKING, GameController.State.REPLYING]
+	_board.interactive = live and _controller.can_move()
+	_board.premove_color = _controller.active().hero if live and waiting and not _controller.is_training() else -1
+
+
 func _annotate_last_move(game: GameSession, shown_ply: int) -> void:
-	if not game.reviews.has(shown_ply - 1):
+	if not game.reviews.has(shown_ply - 1) or _is_hidden(shown_ply - 1):
 		return
 	var review: MoveReview = game.reviews[shown_ply - 1]
-	var mark: String = RezzxrCoach.MARKS[review.category]
-	if mark != "":
-		_board.set_badge(ChessRules.move_to(review.move), mark, Palette.category(review.category))
+	# В текущей позиции значок гаснет сам (flash_badge), а при просмотре истории держится.
+	if not _is_live():
+		_board.pin_badge(ChessRules.move_to(review.move), review.category)
 	for insight: Insight in review.insights:
 		if insight.good and insight.skill == Insight.TACTICS and review.is_hero:
 			_board.add_arrows(insight.arrows, Palette.IDEA, 0.11)
 			break
 
 
+## Разбор хода, которым rezzxr нарочно ошибся, раскрыл бы загадку раньше времени.
+func _is_hidden(at: int) -> bool:
+	return _controller.is_hunting() and at >= _controller.hunt.ply
+
+
 func _update_eval(at: int) -> void:
 	var game: GameSession = _controller.active()
+	_eval_bar.masked = _is_hidden(at - 1) or _controller.blitz and not game.is_over() and not _controller.is_training()
 	if at == game.ply() and game.is_over():
-		var lost: bool = game.resigned or game.position.outcome() == ChessRules.Outcome.CHECKMATE
-		var loser: int = game.hero if game.resigned else game.position.turn
-		_eval_bar.set_score(0 if not lost else (-EngineLine.MATE_SCORE if loser == ChessRules.WHITE else EngineLine.MATE_SCORE))
+		var loser: int = game.loser()
+		_eval_bar.set_score(0 if loser < 0 else (-EngineLine.MATE_SCORE if loser == ChessRules.WHITE else EngineLine.MATE_SCORE))
 	elif game.analyses.has(at):
 		_show_score(at, game.analyses[at])
 
@@ -271,6 +353,10 @@ func _render_coach() -> void:
 		_render_lessons()
 	elif _controller.is_training():
 		_render_training()
+	elif _controller.is_hunting() and _is_live():
+		_render_hunt()
+	elif _controller.blitz and _controller.state != GameController.State.OVER:
+		_render_blitz()
 	elif _controller.retry != null and _controller.state == GameController.State.HERO_TURN and _is_live():
 		_render_retry()
 	elif _controller.state == GameController.State.OVER and _is_live() and _focus == Focus.NONE:
@@ -302,6 +388,8 @@ func _render_review(review: MoveReview) -> void:
 			_coach.add_text(review.why)
 			_coach.add_caption("Зелёная стрелка — лучший ход, красная — твой.")
 		_:
+			if _hunt_note != "" and _is_live():
+				_coach.add_subheading(_hunt_note, _hunt_note_color)
 			if _retry_note != "" and _is_live():
 				_coach.add_subheading(_retry_note, Palette.IDEA)
 			_coach.add_text(review.explanation)
@@ -400,7 +488,7 @@ func _render_training() -> void:
 			_coach.add_action(&"why", "Почему не мой ход?")
 		elif _next_mistake() >= 0:
 			_coach.add_action(&"next_mistake", "Следующая ошибка", true)
-	_coach.add_action(&"leave", "Вернуться к партии")
+	_coach.add_action(&"leave", "В меню" if _is_mistakes_mode() else "Вернуться к партии")
 
 
 ## «2026-12-23» → «23.12.2026».
@@ -420,14 +508,17 @@ func _render_game_over() -> void:
 	var game: GameSession = _controller.session
 	_coach.add_heading(game.result_text())
 	_coach.add_counts(game.category_counts())
+	if _controller.is_postgame_running():
+		_render_postgame()
+		return
 	var last: MoveReview = game.last_hero_review()
-	if last != null and not game.resigned:
+	if last != null and not game.resigned and not _controller.blitz:
 		_coach.add_subheading("Последний ход: %s" % last.label)
 		_coach.add_text(last.explanation, true)
 	if not game.hero_history.is_empty():
 		_coach.add_action(&"lessons", "Разобрать партию", true)
 	_coach.add_action(&"new_game", "Новая партия", game.hero_history.is_empty())
-	if last != null and last.is_bad():
+	if _controller.can_retry():
 		_coach.add_action(&"retry", "Переиграть ход")
 	if game.ply() > 0:
 		_coach.add_action(&"copy", "Запись скопирована" if _record_copied else "Скопировать запись")
@@ -472,13 +563,17 @@ func _on_action(id: StringName) -> void:
 			_lessons = _controller.finish_review()
 			_set_focus(Focus.LESSONS)
 		&"new_game":
-			_new_game_dialog.open()
+			_open_new_game_dialog()
 		&"copy":
 			DisplayServer.clipboard_set(_controller.session.pgn())
 			_record_copied = true
 			_render_coach()
 		&"leave":
-			_controller.leave_training()
+			if _is_mistakes_mode():
+				_services.open_menu()
+			else:
+				_controller.leave_training()
+				_show_clocks()
 		&"next_mistake":
 			var index: int = _next_mistake()
 			if index >= 0:
@@ -503,18 +598,40 @@ func _on_point(insight: Insight) -> void:
 func _on_move_requested(move: int) -> void:
 	_focus = Focus.NONE
 	_retry_note = ""
+	_hunt_note = ""
 	_attention.hide()
 	_controller.play_move(move)
 
 
 func _on_solve_requested(index: int) -> void:
 	_tabs.current_tab = 0
+	_board.clear_premoves()
 	_controller.start_training(index)
+	_show_clocks()
 
 
-func _on_new_game_confirmed(hero: int, fen: String) -> void:
+func _open_new_game_dialog() -> void:
+	_new_game_dialog.open(_time, _controller.blitz)
+
+
+func _on_new_game_confirmed(hero: int, fen: String, time: String) -> void:
 	_tabs.current_tab = 0
-	_controller.new_game(hero, fen)
+	if _is_mistakes_mode():
+		_services.setup.mode = GameSetup.Mode.FREE
+	_start_game(hero, fen, time)
+
+
+## Выход посреди партии — тоже в два нажатия.
+func _on_menu_pressed() -> void:
+	var playing: bool = not _is_mistakes_mode() and not _controller.session.is_over() and _controller.session.ply() > 0
+	if (playing or _controller.is_postgame_running()) and not _menu_armed:
+		_menu_armed = true
+		_menu_button.text = "Бросить партию?" if playing else "Бросить разбор?"
+		await get_tree().create_timer(2.5).timeout
+		_menu_armed = false
+		_menu_button.text = "Меню"
+		return
+	_services.open_menu()
 
 
 ## Сдача — в два нажатия: случайный клик не должен закончить партию.
@@ -535,45 +652,16 @@ func _disarm_resign() -> void:
 
 
 func _on_engine_path_changed(path: String) -> void:
-	_xp.set_setting("engine_path", path)
-	_settings_page.show_connecting()
-	_engine_line.text = "Запускаю движок…"
 	_controller.restart_engine(path)
 
 
-func _on_option_changed(key: String, value: bool) -> void:
-	_xp.set_setting(key, value)
+func _on_setting_changed(key: String) -> void:
 	_apply_settings()
-
-
-func _on_strength_changed(value: float) -> void:
-	_controller.opponent_elo = int(value)
-	_update_strength_text()
-
-
-func _update_strength_text() -> void:
-	var elo: int = int(_strength.value)
-	if _bridge.ready_for_work and not _bridge.status.is_stockfish:
-		# Резервный движок никто не измерял, поэтому числа Elo рядом с ним не показываем.
-		_strength_value.text = "мягко" if elo < 900 else ("средне" if elo < 1400 else "в полную силу")
-		_strength.tooltip_text = "Играет резервный движок. Его сила не измерена в Elo."
-	elif elo < 1320:
-		_strength_value.text = "мягко, ~%d" % elo
-		_strength.tooltip_text = "Ниже 1320 Stockfish не опускается. Здесь он намеренно выбирает не лучшие ходы, число условное."
-	else:
-		_strength_value.text = "%d Elo" % elo
-		_strength.tooltip_text = "Сила моих ответов. Разбор твоих ходов всегда идёт на полной силе."
+	if key == "board_theme":
+		_render_board(false)
 
 
 # --- События партии --------------------------------------------------------
-
-func _on_status_changed(status: EngineStatus) -> void:
-	_settings_page.show_status(status)
-	_engine_line.text = status.headline()
-	_engine_line.tooltip_text = status.details()
-	_engine_line.add_theme_color_override("font_color", Palette.MUTED if status.is_stockfish else Palette.NOTE)
-	_update_strength_text()
-
 
 func _on_state_changed(state: GameController.State) -> void:
 	_resign_button.disabled = _controller.is_training() or state == GameController.State.OVER
@@ -582,8 +670,22 @@ func _on_state_changed(state: GameController.State) -> void:
 		_update_turn_line()
 		return
 	_render_coach()
-	_board.interactive = _controller.can_move() and _board_ply() == _controller.active().ply()
+	_update_board_input()
 	_update_turn_line()
+	if state == GameController.State.HERO_TURN and not _board.premoves.is_empty():
+		_fire_premove.call_deferred()
+
+
+## Ответ rezzxr пришёл: первый премув играется сразу, если он ещё возможен.
+func _fire_premove() -> void:
+	if not _is_live() or not _controller.can_move() or _controller.is_training():
+		return
+	var move: int = _board.take_premove()
+	if move == 0:
+		return
+	_firing_premove = true
+	_on_move_requested(move)
+	_firing_premove = false
 
 
 func _update_turn_line() -> void:
@@ -594,16 +696,21 @@ func _update_turn_line() -> void:
 		match _controller.state:
 			GameController.State.HERO_TURN:
 				text = "Твой ход"
+				if _controller.is_hunting():
+					text = "Найди наказание"
 			GameController.State.CHECKING:
 				text = "Проверяю твой ход…"
 			GameController.State.PAUSED:
-				text = "Пауза: реши, что делать с ошибкой"
+				text = "Пауза после ошибки"
 			GameController.State.REPLYING:
 				text = "Думаю над ответом…"
 			GameController.State.SOLVED:
 				text = "Решено"
 			GameController.State.OVER:
 				text = "Партия окончена"
+	var queued: int = _board.premoves.items.size()
+	if queued > 0 and _is_live():
+		text = "Премувы: %d из %d" % [queued, PremoveQueue.LIMIT]
 	_turn_line.text = text
 
 
@@ -618,13 +725,25 @@ func _on_position_changed(animated: bool) -> void:
 	_focus = Focus.NONE
 	_render(animated)
 	if animated:
-		var previous: ChessRules = game.position_at(game.ply() - 1)
-		var takes: bool = previous.board[ChessRules.move_to(game.moves[-1])] != 0
-		_sfx.play(&"check" if game.position.in_check(game.position.turn) else (&"capture" if takes else &"move"))
+		_board.clear_user_marks()
+		_sfx.play(_move_sound(game))
+
+
+func _move_sound(game: GameSession) -> StringName:
+	var move: int = game.moves[-1]
+	if game.position.in_check(game.position.turn):
+		return &"check"
+	if ChessRules.move_flag(move) == ChessRules.FLAG_CASTLE:
+		return &"castle"
+	var takes: bool = game.position_at(game.ply() - 1).board[ChessRules.move_to(move)] != 0 \
+			or ChessRules.move_flag(move) == ChessRules.FLAG_EN_PASSANT
+	if takes:
+		return &"capture"
+	return &"premove" if _firing_premove else &"move"
 
 
 func _on_analysis_updated(at: int, result: EngineResult) -> void:
-	if at == _board_ply():
+	if at == _board_ply() and not _eval_bar.masked:
 		_show_score(at, result)
 
 
@@ -632,18 +751,29 @@ func _on_review_ready(review: MoveReview) -> void:
 	if review.is_hero:
 		if review.category == RezzxrCoach.Category.BRILLIANT:
 			_sfx.play(&"brilliant")
+		elif review.category == RezzxrCoach.Category.BLUNDER:
+			_sfx.play(&"blunder")
 		elif review.is_serious():
 			_sfx.play(&"bad")
 	if _is_live():
 		_render_board(false)
 		_render_coach()
-	_moves.show_game(_controller.active(), _view_ply)
+		if not _is_hidden(review.ply):
+			_board.flash_badge(ChessRules.move_to(review.move), review.category)
+	_show_moves()
 
 
 func _on_attention(text: String) -> void:
 	_attention_text.text = text
 	_attention.show()
 	_sfx.play(&"attention")
+
+
+func _on_retry_started(_review: MoveReview) -> void:
+	_board.clear_premoves()
+	_hunt_box.hide()
+	_hunt_note = ""
+	_set_focus(Focus.NONE)
 
 
 func _on_retry_finished(success: bool, gained: int) -> void:
@@ -668,8 +798,116 @@ func _on_training_finished(success: bool, gained: int) -> void:
 	_render_coach()
 
 
+# --- Часы ------------------------------------------------------------------
+
+func _show_clocks() -> void:
+	var timed: bool = _controller.clock != null and not _controller.is_training()
+	_opponent_clock.visible = timed
+	_hero_clock.visible = timed
+	# В строке соперника не хватает места на всё сразу, а в блице силу на ходу не меняют.
+	%StrengthLabel.visible = not timed
+	_strength.visible = not (timed and _controller.blitz)
+	_hunt_button.visible = not _controller.blitz
+	_plan_button.visible = not _controller.blitz
+	_update_clocks()
+
+
+func _update_clocks() -> void:
+	var clock: ChessClock = _controller.clock
+	if clock == null or not _hero_clock.visible:
+		return
+	var hero: int = _controller.session.hero
+	var side: int = _controller.running_side()
+	_hero_clock.show_time(clock.remaining[hero], side == hero)
+	_opponent_clock.show_time(clock.remaining[1 - hero], side == 1 - hero)
+	if side == hero and not _low_time_warned and clock.remaining[hero] < ChessClock.LOW_TIME_MS:
+		_low_time_warned = true
+		_sfx.play(&"low_time")
+
+
+func _process(_delta: float) -> void:
+	_update_clocks()
+	if _hunt_box.visible:
+		_hunt_bar.value = _controller.hunt.time_left
+
+
+# --- Охота на зевок --------------------------------------------------------
+
+func _on_hunt_toggled(on: bool) -> void:
+	_xp.set_setting("hunt", on)
+	_controller.hunt_enabled = on
+
+
+func _on_hunt_started() -> void:
+	_hunt_text.text = "Накажи меня за %d секунд" % int(BlunderHunt.SECONDS)
+	_hunt_bar.value = BlunderHunt.SECONDS
+	_hunt_box.show()
+	_attention.hide()
+	_sfx.play(&"hunt")
+	_render()
+
+
+func _on_hunt_expired() -> void:
+	_hunt_text.text = "Время вышло, но наказать меня ещё можно"
+	_sfx.play(&"attention")
+
+
+func _on_hunt_finished(success: bool, in_time: bool, gained: int) -> void:
+	_hunt_box.hide()
+	if success and in_time:
+		_hunt_note = "Поймал. +%d опыта" % gained
+	elif success:
+		_hunt_note = "Нашёл, но не уложился в %d секунд" % int(BlunderHunt.SECONDS)
+	else:
+		_hunt_note = "Я подставился нарочно, а ты прошёл мимо"
+	_hunt_note_color = Palette.IDEA if success else Palette.NOTE
+	if success:
+		_sfx.play(&"good")
+	_render_coach()
+
+
+func _render_hunt() -> void:
+	var game: GameSession = _controller.session
+	_coach.add_heading("Охота на зевок", Palette.NOTE)
+	_coach.add_caption("Мой ход: %s" % RuText.move_label(game.position_at(game.ply() - 1), game.moves[-1]))
+	_coach.add_text("Этот ход — ошибка, и сделал я её нарочно. Посмотри, что он бросил без защиты, какую линию открыл и какой у тебя есть шах или взятие.")
+	_coach.add_text("Оценку и подсказки я пока спрятал. Ответишь вовремя и точно — получишь %d опыта." % XPManager.XP_HUNT, true)
+
+
+# --- Блиц ------------------------------------------------------------------
+
+func _render_blitz() -> void:
+	_coach.add_heading("Блиц %s" % _time)
+	_coach.add_text("Играем всерьёз: до конца партии я молчу. Потом разберу каждый ход.")
+	_coach.add_text("Пока думаю я, ставь премувы: перетащи фигуру заранее, в очереди до %d ходов. Правая кнопка или Esc отменяют всю очередь." % PremoveQueue.LIMIT, true)
+
+
+func _render_postgame() -> void:
+	_coach.add_subheading("Разбираю партию: ход %d из %d" % [_postgame_done, _controller.session.ply()])
+	_coach.add_caption("Готовые ходы уже можно открыть в записи.")
+
+
+func _on_postgame_progress(done: int, _total: int) -> void:
+	_postgame_done = done
+	if _controller.is_training():
+		return
+	_show_moves()
+	if _is_live() and _focus == Focus.NONE:
+		_render_coach()
+
+
+## Разбор готов: сразу показываем три урока, ради них блиц и заканчивается разбором.
+func _on_postgame_finished() -> void:
+	_show_moves()
+	if _is_live() and _focus == Focus.NONE and not _controller.session.hero_history.is_empty():
+		_on_action(&"lessons")
+	_player_bar.show_total(_xp.xp - _xp_before)
+
+
 func _on_game_over() -> void:
 	_record_copied = false
+	_hunt_box.hide()
+	_board.clear_premoves()
 	_sfx.play(&"end")
 	_attention.hide()
 	_render()
@@ -701,7 +939,8 @@ func _input(event: InputEvent) -> void:
 	elif event.is_action("ui_right"):
 		_go_to(_view_ply + 1)
 	elif event.is_action("ui_cancel"):
-		_go_live()
+		if not _board.clear_premoves():
+			_go_live()
 	else:
 		return
 	get_viewport().set_input_as_handled()

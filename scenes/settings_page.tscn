@@ -1,0 +1,169 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/settings_page.gd" id="1"]
+[ext_resource type="Script" path="res://scripts/ui/engine_badge.gd" id="2"]
+[ext_resource type="Script" path="res://scripts/ui/choice_row.gd" id="3"]
+
+[node name="SettingsPage" type="ScrollContainer"]
+script = ExtResource("1")
+horizontal_scroll_mode = 0
+size_flags_horizontal = 3
+size_flags_vertical = 3
+
+[node name="Box" type="VBoxContainer" parent="."]
+size_flags_horizontal = 3
+theme_override_constants/separation = 10
+layout_mode = 2
+
+[node name="EngineTitle" type="Label" parent="Box"]
+theme_type_variation = &"HeadingLabel"
+text = "Движок"
+layout_mode = 2
+
+[node name="Badge" type="VBoxContainer" parent="Box"]
+script = ExtResource("2")
+layout_mode = 2
+
+[node name="Details" type="Label" parent="Box"]
+theme_type_variation = &"MutedLabel"
+autowrap_mode = 3
+layout_mode = 2
+
+[node name="PathRow" type="HBoxContainer" parent="Box"]
+theme_override_constants/separation = 8
+layout_mode = 2
+
+[node name="Path" type="LineEdit" parent="Box/PathRow"]
+placeholder_text = "Путь к stockfish.exe. Пусто: искать самому"
+size_flags_horizontal = 3
+layout_mode = 2
+
+[node name="Browse" type="Button" parent="Box/PathRow"]
+text = "Выбрать файл"
+layout_mode = 2
+
+[node name="Apply" type="Button" parent="Box/PathRow"]
+text = "Подключить"
+layout_mode = 2
+
+[node name="Gap1" type="Control" parent="Box"]
+custom_minimum_size = Vector2(0, 12)
+layout_mode = 2
+
+[node name="SoundTitle" type="Label" parent="Box"]
+theme_type_variation = &"HeadingLabel"
+text = "Звук и доска"
+layout_mode = 2
+
+[node name="VolumeRow" type="HBoxContainer" parent="Box"]
+theme_override_constants/separation = 14
+layout_mode = 2
+
+[node name="Label" type="Label" parent="Box/VolumeRow"]
+custom_minimum_size = Vector2(130, 0)
+text = "Громкость"
+layout_mode = 2
+
+[node name="Volume" type="HSlider" parent="Box/VolumeRow"]
+size_flags_horizontal = 3
+size_flags_vertical = 4
+max_value = 100.0
+step = 5.0
+value = 80.0
+layout_mode = 2
+
+[node name="Value" type="Label" parent="Box/VolumeRow"]
+custom_minimum_size = Vector2(48, 0)
+theme_type_variation = &"HeadingLabel"
+horizontal_alignment = 2
+text = "80%"
+layout_mode = 2
+
+[node name="ThemeRow" type="HBoxContainer" parent="Box"]
+theme_override_constants/separation = 14
+layout_mode = 2
+
+[node name="Label" type="Label" parent="Box/ThemeRow"]
+custom_minimum_size = Vector2(130, 0)
+text = "Цвет доски"
+layout_mode = 2
+
+[node name="Themes" type="HBoxContainer" parent="Box/ThemeRow"]
+script = ExtResource("3")
+theme_override_constants/separation = 8
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="C0" type="Button" parent="Box/ThemeRow/Themes"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "Зелёная"
+metadata/value = "green"
+layout_mode = 2
+
+[node name="C1" type="Button" parent="Box/ThemeRow/Themes"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "Дерево"
+metadata/value = "wood"
+layout_mode = 2
+
+[node name="C2" type="Button" parent="Box/ThemeRow/Themes"]
+theme_type_variation = &"ToggleButton"
+toggle_mode = true
+size_flags_horizontal = 3
+text = "Графит"
+metadata/value = "slate"
+layout_mode = 2
+
+[node name="Gap2" type="Control" parent="Box"]
+custom_minimum_size = Vector2(0, 12)
+layout_mode = 2
+
+[node name="GameTitle" type="Label" parent="Box"]
+theme_type_variation = &"HeadingLabel"
+text = "Игра"
+layout_mode = 2
+
+[node name="AutoQueen" type="CheckButton" parent="Box"]
+text = "Премув пешкой до конца доски: сразу ферзь"
+layout_mode = 2
+
+[node name="Pause" type="CheckButton" parent="Box"]
+text = "Останавливать игру после ошибки"
+layout_mode = 2
+
+[node name="Attention" type="CheckButton" parent="Box"]
+text = "Предупреждать о критическом моменте"
+layout_mode = 2
+
+[node name="Gap3" type="Control" parent="Box"]
+custom_minimum_size = Vector2(0, 12)
+layout_mode = 2
+
+[node name="HelpTitle" type="Label" parent="Box"]
+theme_type_variation = &"HeadingLabel"
+text = "Управление"
+layout_mode = 2
+
+[node name="Help" type="Label" parent="Box"]
+theme_type_variation = &"MutedLabel"
+theme_override_constants/line_spacing = 6
+autowrap_mode = 3
+text = "Ход: перетащи фигуру или нажми на неё и на поле.
+Премув: сделай то же, пока хожу я. В очереди до трёх ходов.
+Правая кнопка: отменить премувы. Если их нет, нарисовать стрелку или метку.
+Esc: отменить премувы, а при просмотре вернуться к текущей позиции.
+Стрелки влево и вправо: просмотр партии по ходам."
+layout_mode = 2
+
+[node name="EngineDialog" type="FileDialog" parent="."]
+title = "Где лежит Stockfish"
+file_mode = 0
+access = 2
+use_native_dialog = true
+filters = PackedStringArray("*.exe;Программа", "*;Все файлы")
+ok_button_text = "Открыть"
+cancel_button_text = "Отмена"

@@ -29,8 +29,17 @@ func _run() -> void:
 	_fallback_engine()
 	_xp()
 	_session()
+	_premoves()
+	_clocks()
+	_hunt_choice()
+	_sounds()
+	_scenes()
+	_unpacking()
+	await _download()
 	await _bridge()
 	await _full_game()
+	await _hunt_game()
+	await _blitz_game()
 	print("\nПройдено: %d, ошибок: %d, время: %.1f с" % [_passed, _failed, float(Time.get_ticks_msec() - started) / 1000.0])
 	quit(1 if _failed > 0 else 0)
 
@@ -229,6 +238,21 @@ func _tactics() -> void:
 	var found: Array[Insight] = TacticsDetector.new().detect(before, before.move_from_uci("d1d8"), after,
 			PackedStringArray(["g8h7", "b2c3"]))
 	_check(found.any(func(item: Insight) -> bool: return item.id == &"intermediate"), "intermediate после d1d8")
+	# Конь взял пешку и погиб — это не равный размен; взятие коня за коня — равный.
+	for item: Array in [["r1bqkb1r/pppppppp/7n/3PPn2/5PP1/2N5/PPP4P/R1BQKBNR b KQkq - 0 7", "h6g4", "d1g4", "выиграл материал"],
+			["r1bqkbnr/pppp1ppp/2n5/4p3/3NP3/8/PPPP1PPP/RNBQKB1R b KQkq - 0 3", "c6d4", "d1h5", ""],
+			["6k1/5pp1/7p/8/1b6/2N5/1P3PPP/3R2K1 b - - 0 1", "b4c3", "b2c3", "размен завершён"],
+			["rnbqkbnr/ppp1pppp/8/8/8/5p2/PPPPBPPP/RNBQ1RK1 b kq - 0 4", "f3e2", "d1e2", "вернул только часть"]] as Array[Array]:
+		before.load_fen(item[0])
+		_play(before, item[1])
+		after = before.clone()
+		_play(after, item[2])
+		found = TacticsDetector.new().detect(before, before.move_from_uci(item[2]), after, PackedStringArray())
+		var texts: PackedStringArray = PackedStringArray()
+		for insight: Insight in found:
+			if insight.id == &"recapture":
+				texts.append(insight.text)
+		_check(texts.is_empty() if item[3] == "" else "".join(texts).contains(item[3]), "взятие в ответ %s: %s" % [item[2], texts])
 
 
 func _principles() -> void:
@@ -317,6 +341,9 @@ func _new_bridge() -> StockfishBridge:
 func _bridge() -> void:
 	_start("Мост к движку")
 	var path: String = StockfishBridge.find_engine()
+	var folders: PackedStringArray = StockfishBridge.search_folders()
+	_check(folders.has(ProjectSettings.globalize_path("res://bin")), "движок ищется в res://bin")
+	_check(folders.has(ProjectSettings.globalize_path("user://stockfish")), "движок ищется в user://stockfish")
 	print("    движок: ", path if path != "" else "stockfish не найден, проверяется резерв")
 	var bridge: StockfishBridge = _new_bridge()
 	bridge.start()
@@ -327,6 +354,8 @@ func _bridge() -> void:
 	_equal(result.from_stockfish, path != "", "источник анализа указан честно")
 	_equal(bridge.status.is_stockfish, path != "", "статус движка указан честно")
 	print("    ", bridge.status.headline(), ", глубина ", result.depth)
+	_equal(bridge.status.badge(), "Stockfish UCI (до 3000 Elo)" if path != "" else "Резервный движок", "значок движка")
+	_equal(bridge.status.link, EngineStatus.Link.STOCKFISH if path != "" else EngineStatus.Link.MISSING, "состояние связи")
 
 	# Отменённый поиск не должен присылать результат.
 	bridge.analyse(ChessRules.START_FEN, PackedStringArray(), EngineJob.Kind.ANALYSIS, 40, 20_000)
@@ -347,6 +376,7 @@ func _bridge() -> void:
 	bridge.analyse(ChessRules.START_FEN, PackedStringArray(), EngineJob.Kind.ANALYSIS, 6, 600)
 	result = await bridge.finished
 	_check(not result.from_stockfish and not bridge.status.is_stockfish and result.has_lines(), "негодный файл — честный резерв")
+	_equal(bridge.status.link, EngineStatus.Link.BROKEN, "файл есть, но не работает: это не «не найден»")
 	bridge.queue_free()
 	await process_frame
 
@@ -481,3 +511,349 @@ func _full_game() -> void:
 	xp.queue_free()
 	await process_frame
 	DirAccess.remove_absolute(TEST_SAVE)
+
+
+# --- Премувы ---------------------------------------------------------------
+
+func _squares(names: String) -> PackedInt32Array:
+	var list: PackedInt32Array = PackedInt32Array()
+	for square: String in names.split(" ", false):
+		list.append(ChessRules.square_index(square))
+	list.sort()
+	return list
+
+
+func _premoves() -> void:
+	_start("Премувы")
+	var sq: Callable = ChessRules.square_index
+	var pos: ChessRules = ChessRules.new()
+	_play(pos, "e2e4")
+	_equal(PremoveQueue.targets(pos, pos.board, sq.call("g1"), 0), _squares("e2 f3 h3"), "цели коня вместе с занятым полем")
+	_equal(PremoveQueue.targets(pos, pos.board, sq.call("d2"), 0), _squares("c3 d3 d4 e3"), "пешка: ход, прыжок и оба взятия")
+	_equal(PremoveQueue.targets(pos, pos.board, sq.call("e7"), 0).size(), 0, "чужую фигуру трогать нельзя")
+
+	var queue: PremoveQueue = PremoveQueue.new()
+	queue.add(sq.call("g1"), sq.call("f3"))
+	queue.add(sq.call("f1"), sq.call("c4"))
+	queue.add(sq.call("e1"), sq.call("g1"))
+	_check(not queue.add(sq.call("d2"), sq.call("d4")), "четвёртый премув не принимается")
+	var planned: PackedInt32Array = queue.planned_board(pos, 0)
+	_check(planned[sq.call("g1")] == ChessRules.KING and planned[sq.call("f1")] == ChessRules.ROOK \
+			and planned[sq.call("f3")] == ChessRules.KNIGHT and planned[sq.call("h1")] == 0, "доска после всей очереди, с рокировкой")
+	for reply: String in ["e7e5", "b8c6", "f8c5"]:
+		_play(pos, reply)
+		var move: int = queue.take_next(pos)
+		_check(move != 0, "премув после %s законен" % reply)
+		pos.make_move(move)
+	_check(queue.is_empty() and pos.board[sq.call("g1")] == ChessRules.KING, "три премува подряд, последний — рокировка")
+
+	pos.load_fen("4k3/8/8/8/8/8/4r3/R3K3 b Q - 0 1")
+	queue.add(sq.call("a1"), sq.call("a8"))
+	queue.add(sq.call("a8"), sq.call("b8"))
+	_play(pos, "e2h2")
+	_check(queue.take_next(pos) != 0 and queue.items.size() == 1, "первый сыграл, второй ждёт")
+	queue.clear()
+	pos.load_fen("4k3/8/8/8/7r/8/8/R3K3 b - - 0 1")
+	queue.add(sq.call("a1"), sq.call("a8"))
+	queue.add(sq.call("a8"), sq.call("b8"))
+	_play(pos, "h4h1")
+	_equal(queue.take_next(pos), 0, "под шахом чужой ход ладьёй невозможен")
+	_check(queue.is_empty(), "невозможный премув сбрасывает всю очередь")
+
+	pos.load_fen("7k/P7/8/8/8/8/8/K7 b - - 0 1")
+	queue.add(sq.call("a7"), sq.call("a8"))
+	_play(pos, "h8g8")
+	_equal(ChessRules.move_promo(queue.take_next(pos)), ChessRules.QUEEN, "превращение по умолчанию в ферзя")
+	queue.add(sq.call("a7"), sq.call("a8"), ChessRules.KNIGHT)
+	_equal(ChessRules.move_promo(queue.take_next(pos)), ChessRules.KNIGHT, "выбранная фигура превращения")
+	_check(PremoveQueue.promotes(pos.board, sq.call("a7"), sq.call("a8")), "превращение распознаётся")
+
+
+# --- Часы ------------------------------------------------------------------
+
+func _clocks() -> void:
+	_start("Часы и флажок")
+	var setup: GameSetup = GameSetup.new()
+	_check(setup.make_clock() == null, "без часов")
+	setup.time = "3+2"
+	var clock: ChessClock = setup.make_clock()
+	clock.remember_start()
+	_equal(clock.remaining[0], 180_000.0, "три минуты")
+	_check(not clock.tick(0, 5000.0), "флажок ещё стоит")
+	clock.press(0, 0)
+	_equal(clock.remaining[0], 177_000.0, "добавка две секунды")
+	clock.tick(1, 30_000.0)
+	clock.press(1, 1)
+	clock.tick(0, 60_000.0)
+	clock.rewind(2)
+	_equal(clock.remaining, PackedFloat64Array([177_000.0, 152_000.0]), "переигровка возвращает время")
+	_check(clock.tick(0, 999_999.0) and clock.remaining[0] == 0.0, "флажок упал")
+	_equal(ChessClock.format(245_000.0), "4:05", "минуты и секунды")
+	_equal(ChessClock.format(9_350.0), "0:09.4", "десятые в конце")
+	_equal(ChessClock.format(0.0), "0:00.0", "ноль")
+
+	var game: GameSession = GameSession.new()
+	game.flagged = ChessRules.WHITE
+	_check(game.is_over() and game.result_code() == "0-1" and game.loser() == ChessRules.WHITE, "просрочка — поражение")
+	game = GameSession.new("4k3/8/8/8/8/8/P7/4K3 w - - 0 1")
+	game.flagged = ChessRules.WHITE
+	_check(game.result_code() == "1/2-1/2" and game.loser() < 0, "просрочка против одинокого короля — ничья")
+	game.push(game.position.move_from_uci("a2a4"))
+	game.rewind(0)
+	_check(not game.is_over(), "переигровка поднимает флажок")
+
+
+# --- Охота на зевок --------------------------------------------------------
+
+func _hunt_choice() -> void:
+	_start("Охота на зевок: выбор ошибки")
+	var hunt: BlunderHunt = BlunderHunt.new()
+	hunt.arm()
+	_check(not hunt.is_running(), "взведена, но ещё не идёт")
+	hunt.start(12)
+	_check(not hunt.tick(14.9) and hunt.phase == BlunderHunt.Phase.ACTIVE, "14,9 секунды — ещё можно")
+	_check(hunt.tick(0.2) and hunt.phase == BlunderHunt.Phase.LATE, "15 секунд вышли")
+	_check(not hunt.tick(1.0), "срок истекает один раз")
+
+	# Конь может взять защищённую пешку e5: жадный, понятный и плохой ход.
+	var pos: ChessRules = ChessRules.new("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3")
+	var lines: Array[EngineLine] = [_line(30, "f1b5 a7a6"), _line(20, "b1c3 g8f6"), _line(-15, "h2h4 d7d5"),
+			_line(-250, "f3e5 c6e5"), _line(-900, "d1e2 c6d4")]
+	for step: int in 10:
+		var picked: EngineLine = BlunderHunt.pick(pos, lines, float(step) / 10.0)
+		_check(picked != null and picked.best_move() == "f3e5", "выбран человеческий зевок, а не мелочь и не самоубийство")
+	_check(BlunderHunt.pick(pos, lines.slice(0, 3), 0.5) == null, "нет подходящей ошибки — нет и охоты")
+	_check(BlunderHunt.pick(pos, [_line(900, "f1b5 a7a6"), _line(800, "b1c3 g8f6"), _line(300, "f3e5 c6e5")], 0.5) == null, "в решённой позиции не подставляюсь")
+	_check(not BlunderHunt.is_suitable(pos, 4), "в дебюте охоты нет")
+	_check(BlunderHunt.is_suitable(pos, 14), "в миттельшпиле можно")
+	_check(BlunderHunt.human_appeal(pos, pos.move_from_uci("f3e5")) > BlunderHunt.human_appeal(pos, pos.move_from_uci("h1g1")), "взятие естественнее бессмысленного хода")
+
+
+## Полный круг: rezzxr ошибается нарочно, ученик наказывает вовремя и получает двойной бонус.
+func _hunt_game() -> void:
+	_start("Охота на зевок: партия")
+	DirAccess.remove_absolute(TEST_SAVE)
+	var bridge: StockfishBridge = _new_bridge()
+	var xp: XPManager = XPManager.new(TEST_SAVE)
+	root.add_child(xp)
+	var game: GameController = GameController.new()
+	game.bridge = bridge
+	game.xp = xp
+	root.add_child(game)
+	bridge.start()
+	_equal(XPManager.XP_HUNT, XPManager.XP_TAKEBACK * 2, "награда вдвое больше обычного бонуса")
+	# rezzxr играет чёрными и бросает пешку e5; ошибка подставляется напрямую, без случайности.
+	# Размен на d4 — неверный ответ, взятие на e5 — верный.
+	for answer: String in ["f3d4", "f3e5"]:
+		game.new_game(ChessRules.WHITE, "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/3P1N2/PPP2PPP/RNBQKB1R b KQkq - 0 3")
+		while game.state != GameController.State.REPLYING:
+			await game.state_changed
+		game._reset_jobs()
+		var survey: EngineResult = _result([_line(20, "g8f6 b1c3"), _line(10, "f8c5 c2c3"), _line(-190, "c6d4 f3e5")])
+		var started: Array[bool] = [false]
+		game.hunt_started.connect(func() -> void: started[0] = true, CONNECT_ONE_SHOT)
+		game._play_mistake(survey)
+		_check(started[0] and game.is_hunting() and game.hunt.phase == BlunderHunt.Phase.ACTIVE, "отсчёт пошёл")
+		_equal(game.session.uci_moves[-1], "c6d4", "сыграна выбранная ошибка")
+		_check(game.can_move(), "ход ученика")
+		game.play_move(game.session.position.move_from_uci(answer))
+		var outcome: Array = await game.hunt_finished
+		var right: bool = answer == "f3e5"
+		_check(outcome[0] == right and outcome[1] and outcome[2] == (XPManager.XP_HUNT if right else 0), "ответ %s: %s" % [answer, outcome])
+		_check(not game.is_hunting(), "охота закончена")
+	game.queue_free()
+	bridge.queue_free()
+	xp.queue_free()
+	await process_frame
+	DirAccess.remove_absolute(TEST_SAVE)
+
+
+# --- Блиц ------------------------------------------------------------------
+
+func _blitz_game() -> void:
+	_start("Блиц: часы, молчание по ходу партии и разбор после неё")
+	DirAccess.remove_absolute(TEST_SAVE)
+	var bridge: StockfishBridge = _new_bridge()
+	var xp: XPManager = XPManager.new(TEST_SAVE)
+	root.add_child(xp)
+	var game: GameController = GameController.new()
+	game.bridge = bridge
+	game.xp = xp
+	root.add_child(game)
+	bridge.start()
+	var clock: ChessClock = ChessClock.new(180_000, 2000)
+	game.new_game(ChessRules.WHITE, ChessRules.START_FEN, clock, true)
+	var spoken: Array[int] = [0]
+	game.review_ready.connect(func(_review: MoveReview) -> void: spoken[0] += 1)
+	for uci: String in ["e2e4", "d1h5", "h5f7"]:
+		while game.state != GameController.State.HERO_TURN:
+			await game.state_changed
+		var move: int = game.session.position.move_from_uci(uci)
+		if move == 0:
+			move = game.session.position.legal_moves()[0]
+		_check(game.play_move(move), "ход %s принят" % uci)
+		_check(game.state == GameController.State.REPLYING or game.session.is_over(), "ответ готовится без проверки хода")
+	_equal(spoken[0], 0, "по ходу партии тренер молчит")
+	_equal(game.session.analyses.size(), 0, "анализа по ходу партии нет")
+	if not game.session.is_over():
+		while game.state != GameController.State.HERO_TURN:
+			await game.state_changed
+	await create_timer(0.2).timeout
+	_check(clock.remaining[0] < 186_000.0 and clock.remaining[0] > 170_000.0, "часы идут: %.0f мс" % clock.remaining[0])
+	_equal(game.running_side(), ChessRules.WHITE, "идут часы ученика")
+	clock.remaining[0] = 1.0
+	await game.game_over
+	_equal(game.session.flagged, ChessRules.WHITE, "флажок упал")
+	_check(not game.can_retry(), "в блице ходы не переигрываются")
+	await game.postgame_finished
+	_equal(game.session.reviews.size(), game.session.ply(), "после партии разобран каждый ход")
+	_check(xp.mistakes.size() > 0, "зевки из блица попали в «Мои ошибки»")
+	_equal(game.finish_review().size(), 3, "три урока")
+	game.queue_free()
+	bridge.queue_free()
+	xp.queue_free()
+	await process_frame
+	DirAccess.remove_absolute(TEST_SAVE)
+
+
+# --- Звук и сцены ----------------------------------------------------------
+
+func _sounds() -> void:
+	_start("Звуки")
+	var sounds: Dictionary[StringName, PackedVector2Array] = Sfx.synthesize()
+	for id: StringName in [&"move", &"capture", &"castle", &"check", &"premove", &"premove_cancel", &"brilliant", &"blunder"] as Array[StringName]:
+		var peak: float = 0.0
+		for frame: Vector2 in sounds[id]:
+			peak = maxf(peak, absf(frame.x))
+		_check(peak > 0.1 and peak <= 1.0, "%s слышен и не перегружен: %.2f" % [id, peak])
+		_check(float(sounds[id].size()) / Sfx.RATE < Sfx.BUFFER_SECONDS, "%s помещается в буфер" % id)
+	_check(sounds[&"move"] != sounds[&"capture"] and sounds[&"castle"] != sounds[&"check"], "щелчки различаются")
+
+
+func _scenes() -> void:
+	_start("Сцены")
+	_equal(ProjectSettings.get_setting("application/run/main_scene"), "res://scenes/main_menu.tscn", "игра начинается с меню")
+	for path: String in ["res://scenes/main_menu.tscn", "res://scenes/main.tscn", "res://scenes/settings_page.tscn", "res://scenes/mistakes_page.tscn"]:
+		var scene: PackedScene = load(path)
+		_check(scene != null and scene.can_instantiate(), "%s загружается" % path)
+
+
+# --- Установка Stockfish ---------------------------------------------------
+
+const TEST_FOLDER: String = "user://test_engine"
+
+
+## Заготовка программы: заголовок PE нужной архитектуры и нули.
+func _fake_exe(machine: int = 0x8664) -> PackedByteArray:
+	var bytes: PackedByteArray = PackedByteArray()
+	bytes.resize(StockfishInstaller.MIN_EXE_SIZE + 512)
+	bytes[0] = 0x4D
+	bytes[1] = 0x5A
+	bytes.encode_u32(0x3C, 128)
+	bytes.encode_u32(128, 0x00004550)
+	bytes.encode_u16(132, machine)
+	return bytes
+
+
+func _make_zip(path: String, files: Dictionary[String, PackedByteArray]) -> void:
+	var packer: ZIPPacker = ZIPPacker.new()
+	packer.open(path)
+	for entry: String in files:
+		packer.start_file(entry)
+		packer.write_file(files[entry])
+		packer.close_file()
+	packer.close()
+
+
+func _clean_folder() -> void:
+	if DirAccess.dir_exists_absolute(TEST_FOLDER):
+		for file: String in DirAccess.get_files_at(TEST_FOLDER):
+			DirAccess.remove_absolute(TEST_FOLDER.path_join(file))
+		DirAccess.remove_absolute(TEST_FOLDER)
+
+
+func _unpacking() -> void:
+	_start("Установщик: проверка архива")
+	_clean_folder()
+	DirAccess.make_dir_recursive_absolute(TEST_FOLDER)
+	var zip: String = TEST_FOLDER.path_join("a.zip")
+	var target: String = TEST_FOLDER.path_join("stockfish.exe")
+	_make_zip(zip, {"stockfish/readme.md": PackedByteArray([1]), "stockfish/Copying.txt": "GPL".to_utf8_buffer(),
+			"stockfish/stockfish-windows-x86-64-universal.exe": _fake_exe()})
+	var size: int = FileAccess.get_file_as_bytes(zip).size()
+	var hash_text: String = FileAccess.get_sha256(zip)
+	_equal(StockfishInstaller.unpack_archive(zip, target, size, hash_text), "", "годный архив распакован")
+	_equal(FileAccess.get_file_as_bytes(target).size(), _fake_exe().size(), "программа записана целиком")
+	_check(FileAccess.file_exists(TEST_FOLDER.path_join("Copying.txt")), "лицензия лежит рядом")
+	_check(not FileAccess.file_exists(target + ".part"), "временных файлов нет")
+	_check(StockfishInstaller.unpack_archive(zip, target, size + 1, hash_text) != "", "неполный архив отклонён")
+	_check(StockfishInstaller.unpack_archive(zip, target, size, "0".repeat(64)) != "", "чужая контрольная сумма отклонена")
+	_make_zip(zip, {"stockfish.exe": "<html>".to_utf8_buffer()})
+	_check(StockfishInstaller.unpack_archive(zip, target, 0, "") != "", "страница вместо программы отклонена")
+	_make_zip(zip, {"stockfish.exe": _fake_exe(0xAA64)})
+	_check(StockfishInstaller.unpack_archive(zip, target, 0, "").contains("x86"), "сборка для ARM отклонена")
+	_make_zip(zip, {"readme.md": PackedByteArray([1])})
+	_check(StockfishInstaller.unpack_archive(zip, target, 0, "") != "", "архив без программы отклонён")
+	_check(StockfishInstaller.unpack_archive(TEST_FOLDER.path_join("нет.zip"), target, 0, "") != "", "нет файла — нет падения")
+	_equal(FileAccess.get_file_as_bytes(target).size(), _fake_exe().size(), "прежняя программа цела после отказов")
+
+
+## Скачивание целиком через местный сервер, который сначала перенаправляет, как это делает GitHub.
+func _download() -> void:
+	_start("Установщик: загрузка")
+	_clean_folder()
+	DirAccess.make_dir_recursive_absolute(TEST_FOLDER)
+	var source: String = TEST_FOLDER.path_join("source.zip")
+	_make_zip(source, {"stockfish/stockfish-windows-x86-64-universal.exe": _fake_exe()})
+	var archive: PackedByteArray = FileAccess.get_file_as_bytes(source)
+	var server: TCPServer = TCPServer.new()
+	if server.listen(0, "127.0.0.1") != OK:
+		_check(false, "местный сервер не запустился")
+		return
+	var installer: StockfishInstaller = StockfishInstaller.new()
+	installer.url = "http://127.0.0.1:%d/release.zip" % server.get_local_port()
+	installer.expected_size = archive.size()
+	installer.expected_sha256 = FileAccess.get_sha256(source)
+	installer.target = TEST_FOLDER.path_join("stockfish.exe")
+	root.add_child(installer)
+	var outcome: Array[String] = ["", ""]
+	installer.installed.connect(func(path: String) -> void: outcome[0] = path)
+	installer.failed.connect(func(reason: String) -> void: outcome[1] = reason)
+	installer.start()
+	_check(installer.is_busy(), "загрузка идёт")
+	await _serve(server, archive, outcome)
+	_check(outcome[0].ends_with("stockfish.exe") and outcome[1] == "", "скачан, проверен и распакован: %s" % [outcome])
+	_check(not installer.is_busy() and not FileAccess.file_exists(TEST_FOLDER.path_join("stockfish.zip.part")), "архив за собой убран")
+
+	outcome[0] = ""
+	installer.expected_sha256 = "0".repeat(64)
+	installer.start()
+	await _serve(server, archive, outcome)
+	_check(outcome[0] == "" and outcome[1].contains("сумма"), "подменённый архив отклонён: %s" % outcome[1])
+	server.stop()
+	outcome[1] = ""
+	installer.start()
+	await _serve(null, archive, outcome)
+	_check(outcome[1] != "", "без связи — понятная причина: %s" % outcome[1])
+	installer.queue_free()
+	await process_frame
+	_clean_folder()
+
+
+func _serve(server: TCPServer, archive: PackedByteArray, outcome: Array[String]) -> void:
+	var clients: Array[StreamPeerTCP] = []
+	var deadline: int = Time.get_ticks_msec() + 15_000
+	while outcome[0] == "" and outcome[1] == "" and Time.get_ticks_msec() < deadline:
+		if server != null and server.is_connection_available():
+			clients.append(server.take_connection())
+		for client: StreamPeerTCP in clients:
+			client.poll()
+			if client.get_status() != StreamPeerTCP.STATUS_CONNECTED or client.get_available_bytes() == 0:
+				continue
+			var request: String = client.get_utf8_string(client.get_available_bytes())
+			if request.contains("GET /release.zip"):
+				client.put_data("HTTP/1.1 302 Found\r\nLocation: /files/engine.zip\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_utf8_buffer())
+			elif request.contains("GET /files/engine.zip"):
+				client.put_data(("HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % archive.size()).to_utf8_buffer())
+				client.put_data(archive)
+		await process_frame

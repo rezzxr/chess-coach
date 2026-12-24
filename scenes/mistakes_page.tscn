@@ -1,0 +1,24 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/mistakes_page.gd" id="1"]
+
+[node name="MistakesPage" type="VBoxContainer"]
+script = ExtResource("1")
+theme_override_constants/separation = 16
+size_flags_horizontal = 3
+size_flags_vertical = 3
+
+[node name="Summary" type="Label" parent="."]
+theme_type_variation = &"MutedLabel"
+autowrap_mode = 3
+layout_mode = 2
+
+[node name="Scroll" type="ScrollContainer" parent="."]
+horizontal_scroll_mode = 0
+size_flags_vertical = 3
+layout_mode = 2
+
+[node name="List" type="VBoxContainer" parent="Scroll"]
+theme_override_constants/separation = 18
+size_flags_horizontal = 3
+layout_mode = 2

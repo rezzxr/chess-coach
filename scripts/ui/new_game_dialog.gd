@@ -1,12 +1,14 @@
 class_name NewGameDialog
 extends Control
-## Новая партия: цвет и, если нужно, своя позиция.
+## Новая партия: цвет, часы и, если нужно, своя позиция.
 
-signal confirmed(hero: int, fen: String)
+signal confirmed(hero: int, fen: String, time: String)
 
 @onready var _white: Button = $Center/Panel/Box/Colors/White
 @onready var _black: Button = $Center/Panel/Box/Colors/Black
 @onready var _random: Button = $Center/Panel/Box/Colors/Random
+@onready var _time: ChoiceRow = $Center/Panel/Box/Time
+@onready var _fen_label: Label = $Center/Panel/Box/FenLabel
 @onready var _fen: LineEdit = $Center/Panel/Box/Fen
 @onready var _error: Label = $Center/Panel/Box/Error
 @onready var _start: Button = $Center/Panel/Box/Buttons/Start
@@ -24,7 +26,12 @@ func _ready() -> void:
 	_fen.text_submitted.connect(func(_text: String) -> void: _confirm())
 
 
-func open() -> void:
+## В блице часы обязательны, а начальная позиция всегда обычная.
+func open(time: String, blitz: bool) -> void:
+	(_time.get_child(0) as Button).visible = not blitz
+	_fen_label.visible = not blitz
+	_fen.visible = not blitz
+	_time.select(time)
 	_error.text = ""
 	_fen.text = ""
 	show()
@@ -50,7 +57,7 @@ func _confirm() -> void:
 		hero = ChessRules.BLACK
 	elif _random.button_pressed:
 		hero = randi() % 2
-	confirmed.emit(hero, fen)
+	confirmed.emit(hero, fen, _time.value())
 
 
 func _unhandled_key_input(event: InputEvent) -> void:

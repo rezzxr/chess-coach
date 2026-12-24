@@ -27,7 +27,7 @@ func _draw() -> void:
 		var column: int = 7 - (sq & 7) if _flipped else sq & 7
 		var row: int = sq >> 3 if _flipped else 7 - (sq >> 3)
 		var rect: Rect2 = Rect2(Vector2(column, row) * cell, Vector2.ONE * cell)
-		draw_rect(rect, Palette.BOARD_LIGHT if ChessRules.is_light_square(sq) else Palette.BOARD_DARK)
+		draw_rect(rect, Palette.board_light if ChessRules.is_light_square(sq) else Palette.board_dark)
 		if _move != 0 and (sq == ChessRules.move_from(_move) or sq == ChessRules.move_to(_move)):
 			draw_rect(rect, Color(Palette.THREAT, 0.45))
 		if _position.board[sq] != 0:

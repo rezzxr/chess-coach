@@ -702,7 +702,12 @@ func last_move() -> int:
 
 
 func last_move_was_capture() -> bool:
-	return not _undo.is_empty() and _undo[_undo.size() - UNDO_STRIDE + 1] != 0
+	return last_captured() != 0
+
+
+## Фигура, взятая последним ходом, или 0.
+func last_captured() -> int:
+	return _undo[_undo.size() - UNDO_STRIDE + 1] if not _undo.is_empty() else 0
 
 
 # --- Завершение партии -----------------------------------------------------
