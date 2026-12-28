@@ -8,12 +8,13 @@ const TITLES: Array[String] = ["Бриллиантовый ход", "Отлич�
 		"Неточность", "Ошибка", "Зевок", "Упущенная победа"]
 const MARKS: Array[String] = ["!!", "!", "", "", "?!", "?", "??", "×"]
 
-# Пороги — в процентах шансов на победу, которые ход отдал.
-const LOSS_EXCELLENT: float = 1.0
-const LOSS_GOOD: float = 5.0
-const LOSS_MISTAKE: float = 10.0
-const LOSS_BLUNDER: float = 20.0
-const BOOK_TOLERANCE: float = 8.0
+# Пороги — в сантипешках: сколько ход отдал лучшей линии Stockfish 2500.
+# 0–15 отличный, 16–50 хороший, 51–110 неточность, 111–240 ошибка, больше — зевок.
+const CP_EXCELLENT: int = 15
+const CP_GOOD: int = 50
+const CP_INACCURACY: int = 110
+const CP_MISTAKE: int = 240
+const BOOK_TOLERANCE_CP: int = 15
 const MATE_EDGE: int = EngineLine.MATE_SCORE - 5000
 const CRITICAL_GAP: float = 15.0
 
@@ -76,43 +77,37 @@ func _init() -> void:
 
 # --- Классификатор ---------------------------------------------------------
 
-## Чистая функция: категория по оценкам движка и признакам хода.
+## Чистая функция: категория по потере в сантипешках и признакам хода.
 ## sacrifice — сколько сантипешек отдано, second_win — шансы второй линии, hidden — неочевидный тактический ресурс.
 static func classify(score_before: int, score_after: int, is_best: bool, in_book: bool, sacrifice: int,
 		second_win: float, hidden: bool, only_move: bool) -> Category:
-	var win_before: float = EngineLine.score_to_win_percent(score_before)
-	var win_after: float = EngineLine.score_to_win_percent(score_after)
-	var lost: float = 0.0 if is_best else maxf(0.0, win_before - win_after)
+	var cp_loss: int = 0 if is_best else maxi(0, score_before - score_after)
 	var had_mate: bool = score_before > MATE_EDGE
 	var keeps_mate: bool = score_after > MATE_EDGE
 	if not is_best and had_mate and not keeps_mate:
-		if win_after < 40.0:
-			return Category.BLUNDER
-		var mate_in: int = (EngineLine.MATE_SCORE - score_before) / 10
-		if mate_in <= 3 or win_after < 90.0:
-			return Category.MISSED_WIN
-		return Category.INACCURACY
-	if in_book and lost < BOOK_TOLERANCE:
-		return Category.BOOK
-	if lost >= 15.0 and win_before >= 75.0 and win_after >= 40.0 and win_after < 75.0:
-		return Category.MISSED_WIN
-	if lost >= LOSS_BLUNDER:
+		# Упущен форсированный мат — это зевок, чем бы ход ни был заменим.
 		return Category.BLUNDER
-	if lost >= LOSS_MISTAKE:
+	if in_book and cp_loss <= BOOK_TOLERANCE_CP:
+		return Category.BOOK
+	if cp_loss > CP_MISTAKE:
+		return Category.BLUNDER
+	if cp_loss > CP_INACCURACY:
 		return Category.MISTAKE
-	if lost >= LOSS_GOOD:
+	if cp_loss > CP_GOOD:
 		return Category.INACCURACY
+	if cp_loss > CP_EXCELLENT:
+		return Category.GOOD
 	if only_move:
 		return Category.GOOD
 	var decided: bool = second_win >= 95.0 and not keeps_mate
-	if lost < LOSS_EXCELLENT * 2.0 and win_after >= 45.0 and not decided:
-		if sacrifice >= 200:
+	if not decided:
+		# Бриллиант — неочевидная жертва, которая держит перевес, или скрытый форсированный ресурс.
+		if sacrifice >= 200 and score_after >= -100:
 			return Category.BRILLIANT
+		var win_after: float = EngineLine.score_to_win_percent(score_after)
 		if hidden and win_after - second_win >= 25.0:
 			return Category.BRILLIANT
-	if lost < LOSS_EXCELLENT:
-		return Category.EXCELLENT
-	return Category.GOOD
+	return Category.EXCELLENT
 
 
 # --- Разбор хода -----------------------------------------------------------
@@ -134,6 +129,7 @@ func review(before: ChessRules, move: int, analysis_before: EngineResult, analys
 	if analysis_before.has_lines():
 		item.best_uci = analysis_before.lines[0].best_move()
 		item.best_line = analysis_before.lines[0].pv
+		item.lines_before.assign(analysis_before.lines)
 	item.score_after = _score_after(after, analysis_after)
 	if analysis_after != null and analysis_after.has_lines():
 		item.reply_line = analysis_after.lines[0].pv
@@ -145,6 +141,7 @@ func review(before: ChessRules, move: int, analysis_before: EngineResult, analys
 	item.win_before = EngineLine.score_to_win_percent(item.score_before)
 	item.win_after = EngineLine.score_to_win_percent(item.score_after)
 	item.loss = 0.0 if is_best else maxf(0.0, item.win_before - item.win_after)
+	item.cp_loss = 0 if is_best else maxi(0, item.score_before - item.score_after)
 	item.insights = book.compare(before, move, after, item.reply_line)
 
 	var second_win: float = _second_win(analysis_before, item.uci)
@@ -165,6 +162,11 @@ func review(before: ChessRules, move: int, analysis_before: EngineResult, analys
 	item.explanation = _explain(before, after, item)
 	item.hint = _hint(before, item)
 	item.why = _why(before, item)
+	if item.is_hero:
+		item.better_text = _better_block(before, item)
+		item.facts_text = _facts_block(before, after, item)
+		item.next_text = _next_block(before, after, item)
+		item.check_text = _check_block(after, item)
 	return item
 
 
@@ -443,7 +445,7 @@ func _why(before: ChessRules, item: MoveReview) -> String:
 	if item.best_line.is_empty():
 		return "Для этого хода нет линии сравнения."
 	var parts: PackedStringArray = PackedStringArray()
-	var source: String = "Stockfish" if item.from_stockfish else "Резервный движок"
+	var source: String = "Stockfish"
 	if item.uci == item.best_uci:
 		parts.append("Это и есть первый выбор: %s ставит его выше остальных." % source)
 		parts.append(_sentence("Дальше он ждёт: %s" % RuText.describe_line(before, item.best_line, hero, 3)))
@@ -498,6 +500,207 @@ class Exchange:
 		var dearer: Callable = func(a: Vector2i, b: Vector2i) -> bool: return a.x > b.x
 		lost.sort_custom(dearer)
 		won.sort_custom(dearer)
+
+
+# --- Четыре блока после хода ученика, линия и факты на доске ----------------
+
+## Разница в пешках словами: «0.35 пешки», «1 пешку», а про мат — отдельно.
+static func _diff_words(diff_cp: int, before_score: int, after_score: int) -> String:
+	if before_score > MATE_EDGE and after_score <= MATE_EDGE:
+		return "ты упустил форсированный мат"
+	if after_score < -MATE_EDGE and before_score >= -MATE_EDGE:
+		return "после твоего хода соперник получает форсированный мат"
+	if diff_cp <= 0:
+		return "упущенной выгоды нет"
+	var word: String = "пешки"
+	if diff_cp % 100 == 0:
+		word = RuText.plural(diff_cp / 100, "пешку", "пешки", "пешек")
+	return "%.2f %s" % [float(diff_cp) / 100.0, word]
+
+
+## Сколько лёгких фигур и ферзь цвета color уже вышли со своих домашних клеток.
+static func _developed(pos: ChessRules, color: int) -> int:
+	var homes: Dictionary[int, Array] = {
+		ChessRules.KNIGHT: [1, 6], ChessRules.BISHOP: [2, 5], ChessRules.QUEEN: [3]}
+	var total: int = 0
+	for kind: int in [ChessRules.KNIGHT, ChessRules.BISHOP, ChessRules.QUEEN]:
+		var own_homes: Array = []
+		own_homes.assign(homes[kind])
+		for sq: int in pos.pieces_of(color, kind):
+			if not own_homes.has(sq - color * 56):
+				total += 1
+	return total
+
+
+static func _center_squares() -> Array[int]:
+	return [ChessRules.square_index("d4"), ChessRules.square_index("e4"),
+		ChessRules.square_index("d5"), ChessRules.square_index("e5")]
+
+
+## Центральные клетки d4, e4, d5, e5, которые фигуры цвета color держат под ударом.
+static func _center_control(pos: ChessRules, color: int) -> Array[int]:
+	var held: Array[int] = []
+	for sq: int in _center_squares():
+		if pos.is_attacked(sq, color):
+			held.append(sq)
+	return held
+
+
+## Блок 1: куда было лучше пойти и точная разница в пешках.
+func _better_block(before: ChessRules, item: MoveReview) -> String:
+	if item.best_uci == "" or item.best_line.is_empty():
+		return "Линии сравнения по этому ходу нет: движок не успел досчитать позицию."
+	var best_move: int = before.move_from_uci(item.best_uci)
+	var best_text: String = RuText.describe_move(before, best_move, hero) if best_move != 0 else item.best_uci
+	if item.uci == item.best_uci:
+		var text: String = "Stockfish 2500 ставит первым именно твой ход: %s. Оценка после него — %s." % [
+			item.spoken, EngineLine.format_score(item.score_after)]
+		if item.lines_before.size() > 1:
+			var gap: int = item.score_before - item.lines_before[1].score()
+			text += " Запасной вариант хуже на %s." % _diff_words(gap, item.score_before, item.lines_before[1].score())
+		return text
+	return "Лучше было так: %s. Твой ход — %s. Разница в оценке — %s (%s вместо %s)." % [
+		best_text, item.spoken, _diff_words(item.cp_loss, item.score_before, item.score_after),
+		EngineLine.format_score(item.score_before), EngineLine.format_score(item.score_after)]
+
+
+## Блок 2: факты на доске — фигуры в игре, центр и висящая фигура с нападающими и защитниками.
+func _facts_block(before: ChessRules, after: ChessRules, item: MoveReview) -> String:
+	var parts: PackedStringArray = PackedStringArray()
+	var foe: int = 1 - hero
+	var best_move: int = before.move_from_uci(item.best_uci)
+	var after_best: ChessRules = null
+	if best_move != 0 and item.uci != item.best_uci:
+		after_best = before.clone()
+		after_best.make_move(best_move)
+	if after_best != null:
+		parts.append("Фигура в игре после лучшего хода: у тебя %d, у меня %d. После твоего хода: у тебя %d, у меня %d." % [
+			_developed(after_best, hero), _developed(after_best, foe), _developed(after, hero), _developed(after, foe)])
+	else:
+		parts.append("Фигура в игре сейчас: у тебя %d, у меня %d." % [_developed(after, hero), _developed(after, foe)])
+	var mine_best: Array[int] = _center_control(after_best if after_best != null else after, hero)
+	var mine_played: Array[int] = _center_control(after, hero)
+	var gained: PackedStringArray = PackedStringArray()
+	for sq: int in mine_best:
+		if not mine_played.has(sq):
+			gained.append(ChessRules.square_name(sq))
+	var lost: PackedStringArray = PackedStringArray()
+	for sq: int in mine_played:
+		if not mine_best.has(sq):
+			lost.append(ChessRules.square_name(sq))
+	if not gained.is_empty():
+		parts.append("Лучший ход брал под контроль центр — %s, а твой ход эти клетки не держал." % RuText.join(gained))
+	if not lost.is_empty():
+		parts.append("Твой ход добавил контроль над %s — это хорошо." % RuText.join(lost))
+	if gained.is_empty() and mine_best.size() > mine_played.size():
+		parts.append("В центре после лучшего хода твои фигуры смотрели на %d %s, после твоего — на %d." % [
+			mine_best.size(), RuText.plural(mine_best.size(), "клетку", "клетки", "клеток"), mine_played.size()])
+	var hanging: Dictionary[int, int] = after.hanging_pieces(hero)
+	if not hanging.is_empty():
+		var worst_sq: int = -1
+		var worst_gain: int = -1
+		for sq: int in hanging.keys():
+			if hanging[sq] > worst_gain:
+				worst_gain = hanging[sq]
+				worst_sq = sq
+		parts.append("%s на %s теперь без защиты: нападающих %d, защитников %d, ход отдаёт около %s." % [
+			RuText.owned_at(after, worst_sq, hero, RuText.Case.NOM), ChessRules.square_name(worst_sq),
+			after.attackers_of(worst_sq, foe).size(), after.attackers_of(worst_sq, hero).size(),
+			RuText.material_words(worst_gain)])
+	elif after_best != null:
+		var best_hanging: Dictionary[int, int] = after_best.hanging_pieces(foe)
+		if not best_hanging.is_empty():
+			var target_sq: int = int(best_hanging.keys()[0])
+			parts.append("Лучший ход нападал на %s на %s без защиты: брать можно с выгодой." % [
+				RuText.owned_at(after_best, target_sq, foe, RuText.Case.ACC), ChessRules.square_name(target_sq)])
+	if parts.is_empty():
+		parts.append("По фигурам и центру ход ничего не меняет: разница — в более тонком расчёте вариантов дальше.")
+	return " ".join(parts)
+
+
+## Блок 3: что будет дальше — ответ соперника на твой ход и линия после лучшего хода.
+func _next_block(before: ChessRules, after: ChessRules, item: MoveReview) -> String:
+	var parts: PackedStringArray = PackedStringArray()
+	if after.outcome() != ChessRules.Outcome.ONGOING:
+		var how: String = "мат" if after.outcome() == ChessRules.Outcome.CHECKMATE else "ничья"
+		parts.append("Партия этим ходом закончилась: %s." % how)
+		return " ".join(parts)
+	if not item.reply_line.is_empty():
+		var reply: String = RuText.describe_line(after, item.reply_line, hero, 3)
+		if reply != "":
+			parts.append("После твоего хода соперник отвечает так: %s." % reply)
+	if not item.best_line.is_empty() and item.uci != item.best_uci:
+		var plan: String = RuText.describe_line(before, item.best_line, hero, 3)
+		if plan != "":
+			parts.append("После лучшего хода игра шла бы так: %s." % plan)
+	if parts.is_empty():
+		parts.append("Дальше всё зависит от твоего следующего хода: сначала проверь, что грозит.")
+	return " ".join(parts)
+
+
+## Блок 4: одно правило именно под эту позицию — что проверить перед следующим ходом.
+func _check_block(after: ChessRules, item: MoveReview) -> String:
+	var foe: int = 1 - hero
+	var hanging: Dictionary[int, int] = after.hanging_pieces(hero)
+	if not hanging.is_empty():
+		var worst_sq: int = -1
+		var worst_gain: int = -1
+		for sq: int in hanging.keys():
+			if hanging[sq] > worst_gain:
+				worst_gain = hanging[sq]
+				worst_sq = sq
+		var guards: int = after.attackers_of(worst_sq, hero).size()
+		var guard_text: String = "никто" if guards == 0 else "%d %s" % [
+			guards, RuText.plural(guards, "фигура", "фигуры", "фигур")]
+		return "Перед следующим ходом сначала выручай %s на %s: на неё смотрит соперник, а защищает её %s." % [
+			RuText.owned_at(after, worst_sq, hero, RuText.Case.ACC), ChessRules.square_name(worst_sq), guard_text]
+	if not item.punished.is_empty():
+		return "Перед следующим ходом проверь угрозу соперника: %s" % _sentence(item.punished[0].text)
+	var king_sq: int = after.king_sq[hero]
+	var home_rank: int = 0 if hero == ChessRules.WHITE else 7
+	if king_sq >> 3 == home_rank and (king_sq & 7) in [3, 4]:
+		return "Король ещё стоит в центре. Прежде чем играть дальше, подумай, как увести его в безопасность или закрыть линии."
+	var foe_hanging: Dictionary[int, int] = after.hanging_pieces(foe)
+	if not foe_hanging.is_empty():
+		var sq0: int = int(foe_hanging.keys()[0])
+		return "Соперник оставил %s на %s без защиты. Проверь, можно ли взять её с выгодой, а не по привычке." % [
+			RuText.owned_at(after, sq0, foe, RuText.Case.ACC), ChessRules.square_name(sq0)]
+	return "Перед следующим ходом проверь по порядку: шахи соперника, его взятия и фигуры без защиты — сначала свои, потом его."
+
+
+## Зачем нужна эта линия: атака, развитие, размен или защита — одним словом и предложением.
+func line_intent(pos: ChessRules, uci: String) -> Insight:
+	var move: int = pos.move_from_uci(uci)
+	if move == 0:
+		return Insight.create(&"improve", "Линия", "У этой линии нет первого хода, который можно показать.", Insight.POSITION, true, 1.0)
+	var from: int = ChessRules.move_from(move)
+	var to: int = ChessRules.move_to(move)
+	var kind: int = pos.board[from] & 7
+	var taken: int = pos.board[to] & 7
+	if ChessRules.move_flag(move) == ChessRules.FLAG_EN_PASSANT:
+		taken = ChessRules.PAWN
+	var mover: int = pos.turn
+	var after: ChessRules = pos.clone()
+	after.make_move(move)
+	var spoken: String = RuText.describe_move(pos, move, hero)
+	var squares: PackedInt32Array = PackedInt32Array([from, to])
+	var arrows: Array[Vector2i] = [Vector2i(from, to)]
+	if taken != ChessRules.NONE and ChessRules.PIECE_VALUES[taken] >= ChessRules.PIECE_VALUES[kind] - 100:
+		return Insight.create(&"trade", "Размен", "%s Материал меняется на равных или с выгодой, и фигуры становятся свободнее." % _sentence(spoken), Insight.TACTICS, true, 4.0, squares, arrows)
+	if after.in_check(1 - mover):
+		return Insight.create(&"attack", "Атака", "%s и ставит соперника под шах: королю придётся отвечать, а не нападать." % spoken, Insight.TACTICS, true, 5.0, squares, arrows)
+	if ChessRules.move_flag(move) == ChessRules.FLAG_CASTLE:
+		return Insight.create(&"defence", "Рокировка", "%s Король уходит за пешки, а ладья выходит ближе к центру." % _sentence(spoken), Insight.POSITION, true, 4.0, squares, arrows)
+	if kind == ChessRules.KING:
+		return Insight.create(&"defence", "Защита короля", "%s Король уходит с опасной линии." % _sentence(spoken), Insight.POSITION, true, 3.0, squares, arrows)
+	if pos.is_attacked(from, 1 - mover) and not after.is_attacked(to, 1 - mover):
+		return Insight.create(&"defence", "Защита фигуры", "%s Фигура уходила из-под боя, иначе её бы забрали." % _sentence(spoken), Insight.TACTICS, true, 4.0, squares, arrows)
+	if taken != ChessRules.NONE:
+		return Insight.create(&"attack", "Выигрыш материала", "%s Взятие выгодно: дальше соперник отыграть материал не успевает." % _sentence(spoken), Insight.TACTICS, true, 5.0, squares, arrows)
+	var home_rank: int = 0 if mover == ChessRules.WHITE else 7
+	if kind in [ChessRules.KNIGHT, ChessRules.BISHOP, ChessRules.QUEEN] and (from >> 3) == home_rank:
+		return Insight.create(&"development", "Развитие", "%s Новая фигура в игре начинает смотреть на центр и слабые поля соперника." % _sentence(spoken), Insight.POSITION, true, 3.0, squares, arrows)
+	return Insight.create(&"improve", "Усиление позиции", "%s Фигура встаёт лучше, а сопернику ответить легче не становится." % _sentence(spoken), Insight.POSITION, true, 2.0, squares, arrows)
 
 
 static func _exchange(start: ChessRules, line: PackedStringArray, side: int) -> Exchange:

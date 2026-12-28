@@ -15,6 +15,8 @@ var win_before: float = 50.0
 var win_after: float = 50.0
 ## Потеря шансов на победу в процентах.
 var loss: float = 0.0
+## Потеря в сантипешках против лучшей линии — по ней тренер ставит категорию.
+var cp_loss: int = 0
 ## Сколько сантипешек материала ход отдаёт.
 var sacrifice: int = 0
 var depth: int = 0
@@ -27,6 +29,13 @@ var best_line: PackedStringArray = PackedStringArray()
 var reply_line: PackedStringArray = PackedStringArray()
 ## Ходы, которые засчитываются при повторном решении.
 var accepted: PackedStringArray = PackedStringArray()
+## Три лучшие линии из разбора позиции до хода — основа для «Сравнить 3 линии».
+var lines_before: Array[EngineLine] = []
+## Четыре блока после хода ученика: куда лучше, почему, что будет дальше, что проверить.
+var better_text: String = ""
+var facts_text: String = ""
+var next_text: String = ""
+var check_text: String = ""
 
 var insights: Array[Insight] = []
 ## Что давал лучший ход и чем наказан сыгранный.
