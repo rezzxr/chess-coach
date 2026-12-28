@@ -1,10 +1,12 @@
 class_name StockfishBridge
 extends Node
 ## Мост к Stockfish: отдельный поток Thread, настоящий процесс через OS.execute_with_pipe, протокол UCI.
-## Если исполняемого файла нет или он не отвечает, тот же поток считает резервным движком SimpleEngine.
+## Никакого запасного перебора: если процесс не запустился или не отвечает, в статус пишется
+## точная поломка, задания умирают без результата, а выдуманный ход не подставляется никогда.
 ##
 ## Канал открывается неблокирующим: поток сам пишет и сам читает, поэтому отмена поиска
-## и выход из игры не могут повиснуть на чтении от зависшего процесса.
+## и выход из игры не могут повиснуть на чтении от зависшего процесса. После каждой команды —
+## обязательный flush(): без него Stockfish может так и не увидеть команду в канале.
 
 signal status_changed(status: EngineStatus)
 ## Промежуточный результат: очередная глубина готова.
@@ -14,22 +16,24 @@ signal finished(result: EngineResult)
 ## Единственная сила в игре: и ответы rezzxr, и проверка каждого хода ученика. Выбора в интерфейсе нет.
 const FIXED_ELO: int = 2500
 const LINES: int = 3
+const THREADS: int = 2
+const HASH_MB: int = 128
 const REPLY_DEPTH: int = 14
-const REPLY_TIME_MS: int = 1000
+const REPLY_TIME_MS: int = 900
 const THREAT_DEPTH: int = 14
 const THREAT_TIME_MS: int = 600
 const HANDSHAKE_TIMEOUT_MS: int = 15_000
+const SEARCH_TIMEOUT_MS: int = 60_000
 const POLL_DELAY_MS: int = 2
 const EXIT_GRACE_MS: int = 400
-const MAX_FALLBACK_ANALYSIS_MS: int = 1400
-const FALLBACK_REPLY_MS: int = 1400
-const FALLBACK_DEPTH: int = 8
 const SURVEY_DEPTH: int = 12
 const SURVEY_TIME_MS: int = 900
 const SURVEY_LINES: int = 16
 
 var status: EngineStatus = EngineStatus.new()
 var ready_for_work: bool = false
+## Журнал диагностики: строка на каждый проверенный путь и каждую поломку, по порядку.
+var diagnostics: PackedStringArray = PackedStringArray()
 
 var _thread: Thread
 var _mutex: Mutex = Mutex.new()
@@ -44,6 +48,8 @@ var _dropped: Dictionary[int, bool] = {}
 var _hurry_depth: int = 0
 var _quit: bool = false
 var _custom_path: String = ""
+## Ошибка уже показана в статусе: второй плашки про то же самое не нужно.
+var _error_reported: bool = false
 
 # Дальше — только для рабочего потока.
 var _pipe: FileAccess
@@ -52,10 +58,10 @@ var _pid: int = -1
 var _rx: PackedByteArray = PackedByteArray()
 var _rx_lines: PackedStringArray = PackedStringArray()
 var _sent_options: Dictionary[String, String] = {}
-var _max_elo: int = 0
-var _min_elo: int = 1320
 var _restarts: int = 0
 var _worker_uses_stockfish: bool = false
+## Точная формулировка последней поломки для статуса и журнала.
+var _failure_reason: String = ""
 ## Всё, что отправлено движку до первого задания: этим подтверждается, на какой силе он запущен.
 var _startup_commands: PackedStringArray = PackedStringArray()
 
@@ -89,6 +95,7 @@ func stop() -> void:
 func restart(custom_path: String) -> void:
 	stop()
 	_restarts = 0
+	_error_reported = false
 	status = EngineStatus.new()
 	status_changed.emit(status)
 	start(custom_path)
@@ -122,7 +129,8 @@ func probe_threat(passed_fen: String) -> int:
 	return analyse(passed_fen, PackedStringArray(), EngineJob.Kind.THREAT, THREAT_DEPTH, THREAT_TIME_MS)
 
 
-## Ответ rezzxr. time_limit_ms — сколько можно думать по часам, 0 — без ограничения.
+## Ответ rezzxr: движку уходит ровно «go movetime 900». time_limit_ms интерфейс больше не диктует,
+## но параметр оставлен, чтобы не ломать вызовы из контроллера.
 func request_reply(base_fen: String, moves: PackedStringArray, time_limit_ms: int = 0) -> int:
 	return analyse(base_fen, moves, EngineJob.Kind.REPLY, REPLY_DEPTH,
 			mini(REPLY_TIME_MS, time_limit_ms) if time_limit_ms > 0 else REPLY_TIME_MS)
@@ -188,8 +196,42 @@ func _deliver(result: EngineResult) -> void:
 
 func _apply_status(new_status: EngineStatus) -> void:
 	status = new_status
-	ready_for_work = true
+	# Готов к работе мост ровно тогда, когда настоящий Stockfish ответил по UCI.
+	ready_for_work = new_status.link == EngineStatus.Link.STOCKFISH
 	status_changed.emit(status)
+
+
+## Пишет строку в журнал диагностики и в консоль: видно, какой путь проверяли и что не так.
+func _log_diag(text: String) -> void:
+	_mutex.lock()
+	diagnostics.append(text)
+	if diagnostics.size() > 300:
+		diagnostics.remove_at(0)
+	_mutex.unlock()
+	print("Stockfish: " + text)
+
+
+## Показывает поломку без приукрашивания. Задания после этого просто умирают: результата нет,
+## и никто не придумывает ход за настоящий движок.
+func _report_error(note: String, link: EngineStatus.Link) -> void:
+	_worker_uses_stockfish = false
+	_error_reported = true
+	_log_diag(note)
+	var broken: EngineStatus = EngineStatus.new()
+	broken.link = link
+	broken.is_stockfish = status.is_stockfish
+	broken.engine_name = status.engine_name if status.engine_name != "" else "Stockfish"
+	broken.path = status.path
+	broken.pid = status.pid
+	broken.note = note
+	broken.diagnostics = diagnostics.duplicate()
+	_apply_status.call_deferred(broken)
+
+
+## Поломку заметил контроллер (например, движок вернул недопустимый ход): показываем её честно.
+func fail(note: String) -> void:
+	cancel_all()
+	_report_error(note, EngineStatus.Link.BROKEN)
 
 
 # --- Рабочий поток ---------------------------------------------------------
@@ -214,18 +256,16 @@ func _execute(job: EngineJob) -> void:
 	if _worker_uses_stockfish:
 		result = _run_stockfish(job)
 		if result == null and not _is_stale(job.id):
-			# Процесс умер посреди работы: одна попытка поднять его, дальше — резерв.
+			# Процесс умер посреди работы или не дал ответа: одна попытка поднять его заново.
+			var reason: String = _failure_reason
 			_close_engine()
 			_restarts += 1
-			if _restarts <= 1:
-				_open_engine()
-			else:
-				_use_fallback("Stockfish дважды аварийно завершился, поэтому анализ ведёт запасной движок.", EngineStatus.Link.BROKEN)
-			if _worker_uses_stockfish:
+			if _restarts <= 1 and _open_engine() and _worker_uses_stockfish:
 				result = _run_stockfish(job)
-	if result == null and not _is_stale(job.id):
-		result = _run_fallback(job)
+			if result == null and not _is_stale(job.id) and not _error_reported:
+				_report_error("Stockfish не выполнил задание%s." % (": " + reason if reason != "" else ""), EngineStatus.Link.BROKEN)
 	if result == null or _is_stale(job.id):
+		# Подделок не делаем: без настоящего Stockfish результата просто нет.
 		return
 	if job.kind == EngineJob.Kind.ANALYSIS:
 		_mutex.lock()
@@ -235,39 +275,43 @@ func _execute(job: EngineJob) -> void:
 	_deliver.call_deferred(result)
 
 
-func _open_engine() -> void:
-	var path: String = find_engine(_custom_path)
+## Ищет файл по всем кандидатам (каждый путь пишется в журнал), запускает и здоровается по UCI.
+## true — настоящий Stockfish на связи и готов к заданиям.
+func _open_engine() -> bool:
+	_failure_reason = ""
+	var candidates: PackedStringArray = candidate_paths(_custom_path)
+	var path: String = ""
+	for candidate: String in candidates:
+		var exists: bool = FileAccess.file_exists(candidate)
+		_log_diag("путь %s: %s" % [candidate, "найден" if exists else "файла нет"])
+		if exists and path == "":
+			path = candidate
 	if path == "":
-		_use_fallback("Файл stockfish.exe не найден ни в папке bin, ни среди скачанных." if _custom_path == ""
-				else "Файл %s не найден, в папке bin и среди скачанных тоже пусто." % _custom_path, EngineStatus.Link.MISSING)
-		return
+		_report_error("stockfish.exe не найден ни по одному из проверенных путей. Без настоящего файла игра не работает: запасного движка больше нет.", EngineStatus.Link.MISSING)
+		return false
 	var opened: Dictionary = OS.execute_with_pipe(path, PackedStringArray(), false)
 	if opened.is_empty():
-		_use_fallback("Файл %s найден, но не запускается." % path, EngineStatus.Link.BROKEN)
-		return
+		_report_error("Файл %s найден, но OS.execute_with_pipe не открыл pipe: процесс не запустился." % path, EngineStatus.Link.BROKEN)
+		return false
 	_pipe = opened["stdio"]
 	_err_pipe = opened["stderr"]
 	_pid = opened["pid"]
+	_log_diag("процесс запущен: %s, PID %d" % [path, _pid])
 	_rx.clear()
 	_rx_lines.clear()
 	_sent_options.clear()
 	_startup_commands.clear()
 	var found: EngineStatus = _handshake(path)
 	if found == null:
+		var pid: int = _pid
+		var reason: String = _failure_reason
 		_close_engine()
-		_use_fallback("Файл %s запустился, но не ответил по протоколу UCI." % path, EngineStatus.Link.BROKEN)
-		return
+		_report_error("Файл %s запустился (PID %d), но протокол UCI не состоялся: %s" % [path, pid, reason], EngineStatus.Link.BROKEN)
+		return false
 	_worker_uses_stockfish = true
+	_error_reported = false
 	_apply_status.call_deferred(found)
-
-
-func _use_fallback(note: String, link: EngineStatus.Link) -> void:
-	_worker_uses_stockfish = false
-	var fallback: EngineStatus = EngineStatus.new()
-	fallback.engine_name = "Резервный перебор"
-	fallback.link = link
-	fallback.note = note
-	_apply_status.call_deferred(fallback)
+	return true
 
 
 func _handshake(path: String) -> EngineStatus:
@@ -276,38 +320,41 @@ func _handshake(path: String) -> EngineStatus:
 	info.link = EngineStatus.Link.STOCKFISH
 	info.path = path
 	info.engine_name = path.get_file()
-	_max_elo = 0
+	info.pid = _pid
 	_send("uci")
 	var deadline: int = Time.get_ticks_msec() + HANDSHAKE_TIMEOUT_MS
+	var last_lines: PackedStringArray = PackedStringArray()
 	while true:
 		var line: String = _read_line(deadline)
 		if line == "":
+			_failure_reason = "не пришёл uciok за %d мс; последние строки движка: %s" % [
+				HANDSHAKE_TIMEOUT_MS, " | ".join(last_lines) if not last_lines.is_empty() else "(пусто)"]
 			return null
+		last_lines.append(line)
+		if last_lines.size() > 4:
+			last_lines.remove_at(0)
 		if line.begins_with("id name "):
 			info.engine_name = line.trim_prefix("id name ").strip_edges()
-		elif line.begins_with("option name UCI_Elo "):
-			var words: PackedStringArray = line.split(" ", false)
-			_min_elo = words[words.find("min") + 1].to_int()
-			_max_elo = words[words.find("max") + 1].to_int()
 		elif line == "uciok":
 			break
-	# Сила выставляется раньше всего остального и больше не меняется до выхода из игры.
-	if _min_elo <= FIXED_ELO and FIXED_ELO <= _max_elo:
-		info.elo = FIXED_ELO
-		_set_option("UCI_LimitStrength", "true")
-		_set_option("UCI_Elo", str(FIXED_ELO))
+	# Сила, таблица и потоки выставляются один раз и больше не меняются до выхода из игры.
+	_set_option("Threads", str(THREADS))
+	_set_option("Hash", str(HASH_MB))
 	_set_option("MultiPV", str(LINES))
-	# Анализ занимает не все ядра, чтобы интерфейс и система оставались отзывчивыми.
-	_set_option("Threads", str(clampi(OS.get_processor_count() / 2, 1, 6)))
-	_set_option("Hash", "64")
+	_set_option("UCI_LimitStrength", "true")
+	_set_option("UCI_Elo", str(FIXED_ELO))
+	info.elo = FIXED_ELO
 	_send("ucinewgame")
 	_send("isready")
+	deadline = Time.get_ticks_msec() + HANDSHAKE_TIMEOUT_MS
 	while true:
 		var line: String = _read_line(deadline)
 		if line == "":
+			_failure_reason = "не пришёл readyok за %d мс после команд запуска" % HANDSHAKE_TIMEOUT_MS
 			return null
 		if line == "readyok":
 			info.startup_commands = _startup_commands.duplicate()
+			info.diagnostics = diagnostics.duplicate()
 			return info
 	return null
 
@@ -326,7 +373,16 @@ func _run_stockfish(job: EngineJob) -> EngineResult:
 	if not job.moves.is_empty():
 		position += " moves " + " ".join(job.moves)
 	_send(position)
-	_send("go depth %d movetime %d" % [job.depth, job.movetime_ms])
+	# Ответ соперника — по времени, разбор хода ученика — по глубине, просмотр охоты — и то и другое.
+	var go: String = ""
+	match job.kind:
+		EngineJob.Kind.REPLY:
+			go = "go movetime %d" % REPLY_TIME_MS  # ровно: go movetime 900
+		EngineJob.Kind.MISTAKE:
+			go = "go depth %d movetime %d" % [job.depth, job.movetime_ms]
+		_:
+			go = "go depth %d" % job.depth  # разбор хода ученика: go depth 14 (job.depth задаёт контроллер)
+	_send(go)
 
 	var result: EngineResult = EngineResult.new()
 	result.job_id = job.id
@@ -334,7 +390,10 @@ func _run_stockfish(job: EngineJob) -> EngineResult:
 	result.from_stockfish = true
 	var by_rank: Dictionary[int, EngineLine] = {}
 	var stop_sent: bool = false
-	var deadline: int = Time.get_ticks_msec() + job.movetime_ms + 10_000
+	var budget_ms: int = SEARCH_TIMEOUT_MS
+	if job.kind == EngineJob.Kind.MISTAKE or job.kind == EngineJob.Kind.REPLY:
+		budget_ms = job.movetime_ms + 15_000
+	var deadline: int = Time.get_ticks_msec() + budget_ms
 	while true:
 		if not stop_sent:
 			var hurry_depth: int = _get_hurry() if job.kind == EngineJob.Kind.ANALYSIS else 0
@@ -342,9 +401,11 @@ func _run_stockfish(job: EngineJob) -> EngineResult:
 				_send("stop")
 				stop_sent = true
 		if not _pump():
+			_failure_reason = "процесс Stockfish завершился во время поиска (последняя глубина %d)" % result.depth
 			return null
 		if _rx_lines.is_empty():
 			if Time.get_ticks_msec() > deadline:
+				_failure_reason = "не пришёл bestmove за отведённое время (последняя глубина %d)" % result.depth
 				return null
 			OS.delay_msec(POLL_DELAY_MS)
 			continue
@@ -352,6 +413,10 @@ func _run_stockfish(job: EngineJob) -> EngineResult:
 		_rx_lines.remove_at(0)
 		if line.begins_with("info ") and line.contains(" pv ") and not line.contains("bound"):
 			var rank: int = _parse_info(line, by_rank)
+			var parsed: EngineLine = by_rank[rank]
+			status.depth = parsed.depth
+			if rank == 1:
+				status.score_text = EngineLine.format_score(parsed.score())
 			if rank == job.multipv or rank == by_rank.size():
 				var complete: Array[EngineLine] = _sorted_lines(by_rank)
 				# Прерванный на полпути проход смешивает глубины, его оценкам верить нельзя.
@@ -362,8 +427,12 @@ func _run_stockfish(job: EngineJob) -> EngineResult:
 					if rank == job.multipv and job.kind == EngineJob.Kind.ANALYSIS:
 						_deliver.call_deferred(_snapshot(result))
 		elif line.begins_with("bestmove"):
+			status.last_bestmove = line
 			var words: PackedStringArray = line.split(" ", false)
 			result.best_move = words[1] if words.size() > 1 and words[1] != "(none)" else ""
+			if result.best_move == "" and job.kind == EngineJob.Kind.REPLY:
+				_failure_reason = "пустой bestmove в живой позиции: «%s»" % line
+				return null
 			break
 	return result
 
@@ -416,35 +485,6 @@ static func _parse_info(text: String, by_rank: Dictionary[int, EngineLine]) -> i
 	return rank
 
 
-func _run_fallback(job: EngineJob) -> EngineResult:
-	var position: ChessRules = ChessRules.new(job.base_fen)
-	for uci: String in job.moves:
-		position.make_move(position.move_from_uci(uci))
-	var result: EngineResult = EngineResult.new()
-	result.job_id = job.id
-	result.kind = job.kind
-	var engine: SimpleEngine = SimpleEngine.new()
-	engine.should_stop = func() -> bool:
-		if _is_stale(job.id):
-			return true
-		var hurry_depth: int = _get_hurry() if job.kind == EngineJob.Kind.ANALYSIS else 0
-		return hurry_depth > 0 and result.depth >= 3
-	var movetime: int = mini(job.movetime_ms, MAX_FALLBACK_ANALYSIS_MS)
-	if job.kind == EngineJob.Kind.REPLY and job.movetime_ms == REPLY_TIME_MS:
-		# Без часов резерву даём подумать подольше: он и так заметно слабее.
-		movetime = FALLBACK_REPLY_MS
-	var multipv: int = 1 if job.kind == EngineJob.Kind.REPLY else job.multipv
-	var on_depth: Callable = func(lines: Array[EngineLine], reached: int) -> void:
-		result.lines = lines
-		result.depth = reached
-		if job.kind == EngineJob.Kind.ANALYSIS:
-			_deliver.call_deferred(_snapshot(result))
-	result.lines = engine.search(position, FALLBACK_DEPTH, movetime, multipv, on_depth)
-	if result.has_lines():
-		result.best_move = result.lines[0].best_move()
-	return result
-
-
 # --- Обмен с процессом -----------------------------------------------------
 
 func _send(command: String) -> void:
@@ -453,6 +493,7 @@ func _send(command: String) -> void:
 	if not _worker_uses_stockfish:
 		_startup_commands.append(command)
 	_pipe.store_string(command + "\n")
+	_pipe.flush()
 
 
 ## Забирает из канала всё накопившееся. false — процесс завершился.
@@ -493,6 +534,7 @@ func _read_line(deadline_ms: int) -> String:
 
 func _close_engine() -> void:
 	_worker_uses_stockfish = false
+	status.pid = 0
 	if _pid > 0 and OS.is_process_running(_pid):
 		_send("stop")
 		_send("quit")
@@ -512,22 +554,45 @@ func _close_engine() -> void:
 
 # --- Поиск исполняемого файла ----------------------------------------------
 
-## Порядок: путь из настроек, res://bin, скачанный в user://stockfish, корень проекта, папка с игрой и её bin.
-## "" — не найден.
-static func find_engine(custom_path: String = "") -> String:
-	if custom_path != "" and FileAccess.file_exists(custom_path):
-		return custom_path
+## Все пути, где может лежать настоящий Stockfish, по порядку проверки: сначала заданный вручную,
+## потом папки из search_folders() (res://bin, скачанный, корень, папка с игрой и её bin).
+## В каждой папке — точное имя и любой файл stockfish*.exe.
+static func candidate_paths(custom_path: String = "") -> PackedStringArray:
+	var candidates: PackedStringArray = PackedStringArray()
+	if custom_path != "":
+		candidates.append(custom_path)
 	var windows: bool = OS.get_name() == "Windows"
+	var exe_names: PackedStringArray = PackedStringArray(["stockfish.exe"]) \
+			if windows else PackedStringArray(["stockfish", "stockfish.exe"])
 	for folder: String in search_folders():
-		var exact: String = folder.path_join("stockfish.exe" if windows else "stockfish")
-		if FileAccess.file_exists(exact):
-			return exact.simplify_path()
-		# Скачанный с сайта файл называется иначе, например stockfish-windows-x86-64-universal.exe.
+		for exe_name: String in exe_names:
+			var candidate: String = folder.path_join(exe_name).simplify_path()
+			if not candidates.has(candidate):
+				candidates.append(candidate)
+		# Любой .exe внутри папки — на случай stockfish-windows-x86-64-avx2.exe и подобных имён.
 		if not DirAccess.dir_exists_absolute(folder):
 			continue
-		for file: String in DirAccess.get_files_at(folder):
-			if file.begins_with("stockfish") and (file.ends_with(".exe") if windows else file.get_extension() == ""):
-				return folder.path_join(file).simplify_path()
+		var files: PackedStringArray = DirAccess.get_files_at(folder)
+		files.sort()
+		for file: String in files:
+			if file.begins_with("stockfish") and (file.ends_with(".exe") or file.get_extension() == ""):
+				var found_file: String = folder.path_join(file).simplify_path()
+				if not candidates.has(found_file):
+					candidates.append(found_file)
+		# И вообще любой .exe в папке — вдруг файл назвали совсем иначе.
+		for file: String in files:
+			if file.ends_with(".exe"):
+				var any_exe: String = folder.path_join(file).simplify_path()
+				if not candidates.has(any_exe):
+					candidates.append(any_exe)
+	return candidates
+
+
+## Первый существующий путь из candidate_paths. "" — не найден нигде.
+static func find_engine(custom_path: String = "") -> String:
+	for candidate: String in candidate_paths(custom_path):
+		if FileAccess.file_exists(candidate):
+			return candidate
 	return ""
 
 

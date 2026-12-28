@@ -58,6 +58,8 @@ layout_mode = 2
 
 [node name="BoardColumn" type="VBoxContainer" parent="Margin/Columns"]
 theme_override_constants/separation = 12
+size_flags_horizontal = 3
+size_flags_stretch_ratio = 1.35
 layout_mode = 2
 
 [node name="Opponent" type="HBoxContainer" parent="Margin/Columns/BoardColumn"]
@@ -101,6 +103,7 @@ layout_mode = 2
 
 [node name="BoardRow" type="HBoxContainer" parent="Margin/Columns/BoardColumn"]
 theme_override_constants/separation = 10
+alignment = 1
 layout_mode = 2
 
 [node name="EvalBar" type="Control" parent="Margin/Columns/BoardColumn/BoardRow"]
@@ -165,6 +168,7 @@ layout_mode = 2
 unique_name_in_owner = true
 current_tab = 0
 size_flags_horizontal = 3
+size_flags_stretch_ratio = 1.0
 layout_mode = 2
 
 [node name="Game" type="VBoxContainer" parent="Margin/Columns/Tabs"]

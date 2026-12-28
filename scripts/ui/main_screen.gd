@@ -68,6 +68,13 @@ var _opening_plan: Array[Insight] = []
 ## План готов, но сейчас на доске разыгрывается наказание: покажем сразу после него.
 var _plan_waiting: bool = false
 var _danger_open: bool = false
+var _lines_open: bool = false
+var _compare_line: int = -1
+var _telemetry: Label
+var _engine_panel: PanelContainer
+var _engine_panel_title: Label
+var _engine_panel_text: Label
+var _engine_download: Button
 
 
 ## Контроллеру нужны движок и прогресс раньше, чем сработает его _ready.
@@ -88,6 +95,9 @@ func _ready() -> void:
 	_progress_page.setup(_xp)
 	_settings_page.setup(_services)
 	_engine_badge.setup(_services)
+	_build_engine_panel()
+	_services.bridge.status_changed.connect(_on_bridge_status)
+	_controller.engine_failed.connect(_on_engine_failed)
 	_xp.level_up.connect(_on_level_up)
 	_xp.changed.connect(_update_tab_titles)
 	_apply_settings()
@@ -210,10 +220,11 @@ func _apply_settings() -> void:
 	_board.auto_queen = _xp.settings["auto_queen"] == true
 
 
-## Доска занимает всю высоту, но не вытесняет колонку тренера.
+## Доска занимает всю высоту, но не вытесняет колонку тренера: слева около 60% ширины окна.
 func _fit_board() -> void:
 	var area: Vector2 = get_viewport_rect().size
-	var side: float = minf(area.y - 40.0 - BOARD_CHROME_HEIGHT, area.x - 40.0 - 24.0 - 36.0 - MIN_SIDE_WIDTH)
+	var left: float = (area.x - 40.0 - 24.0) * 0.6
+	var side: float = minf(area.y - 40.0 - BOARD_CHROME_HEIGHT, left - 36.0 - 10.0)
 	side = floorf(maxf(side, 320.0) / 8.0) * 8.0
 	_board.custom_minimum_size = Vector2(side, side)
 
@@ -307,7 +318,7 @@ func _render_board(animated: bool) -> void:
 				_board.add_arrows(subject.threat_arrows.slice(0, 1), Palette.THREAT)
 		Focus.WHY:
 			if subject != null:
-				_board.add_arrows([Vector2i(ChessRules.move_from(subject.move), ChessRules.move_to(subject.move))], Palette.THREAT, 0.12)
+				_board.add_arrows([Vector2i(ChessRules.move_from(subject.move), ChessRules.move_to(subject.move))], Palette.ORANGE, 0.12)
 				_board.add_arrows(subject.best_arrows, Palette.IDEA)
 		Focus.PLAN:
 			for item: Insight in _controller.plan():
@@ -322,6 +333,7 @@ func _render_board(animated: bool) -> void:
 		Focus.NONE:
 			_annotate_last_move(game, shown_ply)
 			_annotate_danger()
+	_annotate_compare(subject)
 	_update_eval(shown_ply)
 
 
@@ -343,6 +355,23 @@ func _render_story_board(animated: bool) -> void:
 		_board.add_marks(PackedInt32Array([_story.lost_square]), Palette.THREAT)
 
 
+## Выбранная линия сравнения: свои ходы зелёным, ответы соперника оранжевым.
+func _annotate_compare(subject: MoveReview) -> void:
+	if not _lines_open or _compare_line < 0 or subject == null or not subject.is_hero:
+		return
+	if subject.lines_before.is_empty():
+		return
+	var line: EngineLine = subject.lines_before[mini(_compare_line, subject.lines_before.size() - 1)]
+	var pos: ChessRules = ChessRules.new(subject.before_fen)
+	for i: int in mini(3, line.pv.size()):
+		var move: int = pos.move_from_uci(line.pv[i])
+		if move == 0:
+			break
+		_board.add_arrows([Vector2i(ChessRules.move_from(move), ChessRules.move_to(move))],
+			Palette.IDEA if i % 2 == 0 else Palette.ORANGE, 0.17 if i == 0 else 0.12)
+		pos.make_move(move)
+
+
 func _annotate_danger() -> void:
 	if not _danger_open or not _is_live() or not _controller.can_ask_danger():
 		return
@@ -356,7 +385,8 @@ func _annotate_danger() -> void:
 func _update_board_input() -> void:
 	var live: bool = _is_live() and _board_ply() == _controller.active().ply() and not _is_story()
 	var waiting: bool = _controller.state in [GameController.State.CHECKING, GameController.State.REPLYING]
-	_board.interactive = live and _controller.can_move()
+	var engine_ok: bool = _services.bridge.status.link == EngineStatus.Link.STOCKFISH
+	_board.interactive = live and _controller.can_move() and engine_ok
 	_board.premove_color = _controller.active().hero if live and waiting and not _controller.is_training() else -1
 
 
@@ -460,7 +490,7 @@ func _render_story() -> void:
 	_coach.add_heading("Почему не мой ход?")
 	var words: PackedStringArray = _story.steps_until(_frame)
 	if _frame == 0:
-		_coach.add_text("Красная стрелка — твой ход, зелёная — лучший. Сейчас покажу, чем твой ход наказывают.")
+		_coach.add_text("Оранжевая стрелка — твой ход, зелёная — лучший. Сейчас покажу, чем твой ход наказывают.")
 	for i: int in words.size():
 		_coach.add_text("%d. %s" % [i + 1, words[i]])
 	if _frame == _story.last_index():
@@ -501,15 +531,58 @@ func _render_review(review: MoveReview) -> void:
 		Focus.WHY:
 			_coach.add_subheading("Почему не мой ход?")
 			_coach.add_text(review.why)
-			_coach.add_caption("Зелёная стрелка — лучший ход, красная — твой.")
+			_coach.add_caption("Зелёная стрелка — лучший ход, оранжевая — твой.")
 		_:
 			if _hunt_note != "" and _is_live():
 				_coach.add_subheading(_hunt_note, _hunt_note_color)
 			if _retry_note != "" and _is_live():
 				_coach.add_subheading(_retry_note, Palette.IDEA)
 			_coach.add_text(review.explanation)
+			if review.is_hero:
+				_render_four_blocks(review)
+				_render_lines(review)
 			_render_reply(review)
 	_review_actions(review)
+
+
+## Четыре блока после каждого хода ученика — всегда, не только после ошибок.
+func _render_four_blocks(review: MoveReview) -> void:
+	if review.better_text == "" and review.facts_text == "":
+		return
+	_coach.add_gap(10.0)
+	_coach.add_subheading("1) Куда было лучше пойти:", Palette.IDEA)
+	_coach.add_text(review.better_text)
+	_coach.add_subheading("2) Почему там лучше (конкретные факты на доске):")
+	_coach.add_text(review.facts_text)
+	_coach.add_subheading("3) Что будет дальше (проверка на 2–3 полухода):")
+	_coach.add_text(review.next_text)
+	_coach.add_subheading("4) Что проверить перед следующим ходом:", Palette.NOTE)
+	_coach.add_text(review.check_text)
+
+
+## «Сравнить 3 линии»: клик по линии показывает её стрелками и объясняет разницу простым языком.
+func _render_lines(review: MoveReview) -> void:
+	if not _lines_open or review.lines_before.is_empty():
+		return
+	_coach.add_gap(10.0)
+	_coach.add_subheading("Три линии Stockfish 2500")
+	_coach.add_caption("Зелёная стрелка — главный ход линии, оранжевая — ответ соперника. Нажми на линию, чтобы увидеть её на доске.")
+	var before: ChessRules = ChessRules.new(review.before_fen)
+	for i: int in review.lines_before.size():
+		var line: EngineLine = review.lines_before[i]
+		var first: int = before.move_from_uci(line.best_move())
+		var spoken: String = RuText.describe_move(before, first, _controller.session.hero) if first != 0 else line.best_move()
+		var mark: String = " ●" if i == _compare_line else ""
+		_coach.add_action(&"line%d" % i, "Линия %d%s: %s (%s)" % [i + 1, mark, spoken, EngineLine.format_score(line.score())])
+	if _compare_line >= 0 and _compare_line < review.lines_before.size():
+		var chosen: EngineLine = review.lines_before[_compare_line]
+		var intent: Insight = _controller.coach.line_intent(before, chosen.best_move())
+		_coach.add_subheading("Линия %d: %s" % [_compare_line + 1, intent.title.to_lower()],
+			Palette.IDEA if _compare_line == 0 else Palette.TEXT)
+		_coach.add_text(intent.text)
+		var route: String = RuText.describe_line(before, chosen.pv, _controller.session.hero, 3)
+		if route != "":
+			_coach.add_text("Дальше по линии: %s." % route)
 
 
 func _review_heading(review: MoveReview) -> void:
@@ -555,6 +628,8 @@ func _review_actions(review: MoveReview) -> void:
 		_coach.add_action(&"threat", "Показать угрозу")
 	if review.uci != review.best_uci and review.why != "" and _focus != Focus.WHY:
 		_coach.add_action(&"why", "Почему не мой ход?")
+	if not review.lines_before.is_empty() and _focus == Focus.NONE:
+		_coach.add_action(&"lines", "Скрыть линии" if _lines_open else "Сравнить 3 линии")
 	if paused:
 		_coach.add_action(&"continue", "Играть дальше")
 
@@ -676,8 +751,117 @@ func _render_lessons() -> void:
 
 # --- Действия --------------------------------------------------------------
 
+# --- Движок: красная плашка с причиной, перезапуск, телеметрия -------------
+
+## Большая красная панель поверх игры: точная причина отказа Stockfish и журнал путей.
+func _build_engine_panel() -> void:
+	_engine_panel = PanelContainer.new()
+	var style: StyleBoxFlat = StyleBoxFlat.new()
+	style.bg_color = Color("6e1b12")
+	style.border_color = Palette.THREAT
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(10)
+	style.content_margin_left = 18.0
+	style.content_margin_right = 18.0
+	style.content_margin_top = 14.0
+	style.content_margin_bottom = 14.0
+	_engine_panel.add_theme_stylebox_override("panel", style)
+	_engine_panel.anchor_left = 0.5
+	_engine_panel.anchor_right = 0.5
+	_engine_panel.offset_left = -420.0
+	_engine_panel.offset_right = 420.0
+	_engine_panel.offset_top = 14.0
+	_engine_panel.offset_bottom = 14.0
+	_engine_panel.custom_minimum_size = Vector2(840, 0)
+	_engine_panel.visible = false
+	_engine_panel.z_index = 50
+	add_child(_engine_panel)
+	var box: VBoxContainer = VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	_engine_panel.add_child(box)
+	_engine_panel_title = CoachPanel.make_label("Stockfish не отвечает", &"TitleLabel")
+	_engine_panel_title.add_theme_color_override("font_color", Color.WHITE)
+	box.add_child(_engine_panel_title)
+	_engine_panel_text = CoachPanel.make_label("", &"")
+	_engine_panel_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_engine_panel_text.add_theme_color_override("font_color", Color("f6e3dc"))
+	box.add_child(_engine_panel_text)
+	var row: HBoxContainer = HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	box.add_child(row)
+	var restart_button: Button = Button.new()
+	restart_button.text = "Перезапустить движок"
+	restart_button.pressed.connect(_on_engine_restart)
+	row.add_child(restart_button)
+	_engine_download = Button.new()
+	_engine_download.text = "Скачать Stockfish"
+	_engine_download.pressed.connect(func() -> void: _services.installer.start())
+	row.add_child(_engine_download)
+	_telemetry = CoachPanel.make_label("", &"MutedLabel")
+	_telemetry.clip_text = true
+	var board_column: VBoxContainer = get_node("Margin/Columns/BoardColumn") as VBoxContainer
+	board_column.add_child(_telemetry)
+	_update_engine_panel()
+
+
+func _update_engine_panel() -> void:
+	if _engine_panel == null:
+		return
+	var bridge: StockfishBridge = _services.bridge
+	var st: EngineStatus = bridge.status
+	var broken: bool = st.link in [EngineStatus.Link.MISSING, EngineStatus.Link.BROKEN]
+	_engine_panel.visible = broken
+	if not broken:
+		return
+	_engine_panel_title.text = "Stockfish не найден" if st.link == EngineStatus.Link.MISSING else "Stockfish не отвечает"
+	var lines: PackedStringArray = PackedStringArray()
+	if st.note != "":
+		lines.append(st.note)
+	lines.append("Диагностика по каждому пути:")
+	var shown: PackedStringArray = bridge.diagnostics.slice(maxi(0, bridge.diagnostics.size() - 18))
+	for entry: String in shown:
+		lines.append("• " + entry)
+	_engine_panel_text.text = "\n".join(lines)
+	_engine_download.visible = st.link == EngineStatus.Link.MISSING and StockfishInstaller.is_supported()
+	_update_telemetry()
+
+
+func _on_bridge_status(_status: EngineStatus) -> void:
+	_update_engine_panel()
+	_update_board_input()
+	_update_telemetry()
+
+
+func _on_engine_failed(_note: String) -> void:
+	_update_engine_panel()
+	_sfx.play(&"attention")
+
+
+func _on_engine_restart() -> void:
+	_controller.restart_engine(_services.engine_path())
+
+
+## Живая строка телеметрии из статуса моста: имя, PID, глубина, оценка, сырой bestmove.
+func _update_telemetry() -> void:
+	if _telemetry == null or _services == null:
+		return
+	var text: String = _services.bridge.status.telemetry()
+	if text != _telemetry.text:
+		_telemetry.text = text
+
+
 func _on_action(id: StringName) -> void:
+	var key: String = String(id)
+	if key in ["line0", "line1", "line2"]:
+		_compare_line = key[4].to_int()
+		_render()
+		return
 	match id:
+		&"lines":
+			_lines_open = not _lines_open
+			if not _lines_open:
+				_compare_line = -1
+			_render()
 		&"threat":
 			_set_focus(Focus.THREAT)
 		&"why":
@@ -782,6 +966,8 @@ func _undo() -> void:
 ## Всё, что говорило об отменённом ходе, убирается с доски и из карточки.
 func _on_undone() -> void:
 	_story = null
+	_lines_open = false
+	_compare_line = -1
 	_retry_note = ""
 	_hunt_note = ""
 	_plan_waiting = false
@@ -958,6 +1144,7 @@ func _on_analysis_updated(at: int, result: EngineResult) -> void:
 
 func _on_review_ready(review: MoveReview) -> void:
 	if review.is_hero:
+		_compare_line = -1
 		if review.category == RezzxrCoach.Category.BRILLIANT:
 			_sfx.play(&"brilliant")
 		elif review.category == RezzxrCoach.Category.BLUNDER:
@@ -1033,6 +1220,7 @@ func _update_clocks() -> void:
 
 func _process(_delta: float) -> void:
 	_update_clocks()
+	_update_telemetry()
 	if _hunt_box.visible:
 		_hunt_bar.value = _controller.hunt.time_left
 

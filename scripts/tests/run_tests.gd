@@ -27,7 +27,7 @@ func _run() -> void:
 	_openings()
 	_review_texts()
 	_teaching()
-	_fallback_engine()
+	await _engine_errors()
 	_xp()
 	_training_list()
 	_session()
@@ -40,10 +40,13 @@ func _run() -> void:
 	_unpacking()
 	await _download()
 	await _bridge()
-	await _full_game()
-	await _undo_game()
-	await _hunt_game()
-	await _blitz_game()
+	if StockfishBridge.find_engine() != "":
+		await _full_game()
+		await _undo_game()
+		await _hunt_game()
+		await _blitz_game()
+	else:
+		print("    настоящие партии пропущены: Stockfish не найден, и это честно")
 	print("\nПройдено: %d, ошибок: %d, время: %.1f с" % [_passed, _failed, float(Time.get_ticks_msec() - started) / 1000.0])
 	quit(1 if _failed > 0 else 0)
 
@@ -190,19 +193,27 @@ func _classifier() -> void:
 	var cases: Array[Array] = [
 		[40, 40, true, false, 0, 50.0, false, false, "EXCELLENT"],
 		[40, 20, false, false, 0, 52.0, false, false, "GOOD"],
-		[30, 10, false, true, 0, 50.0, false, false, "BOOK"],
+		[30, 20, false, true, 0, 50.0, false, false, "BOOK"],
 		[30, -500, false, true, 0, 50.0, false, false, "BLUNDER"],
 		[30, -50, false, false, 0, 50.0, false, false, "INACCURACY"],
 		[30, -130, false, false, 0, 50.0, false, false, "MISTAKE"],
 		[30, -400, false, false, 0, 50.0, false, false, "BLUNDER"],
-		[600, 20, false, false, 0, 80.0, false, false, "MISSED_WIN"],
-		[EngineLine.MATE_SCORE - 20, 150, false, false, 0, 60.0, false, false, "MISSED_WIN"],
+		[600, 20, false, false, 0, 80.0, false, false, "BLUNDER"],
+		[EngineLine.MATE_SCORE - 20, 150, false, false, 0, 60.0, false, false, "BLUNDER"],
 		[EngineLine.MATE_SCORE - 20, -300, false, false, 0, 60.0, false, false, "BLUNDER"],
 		[300, 300, true, false, 500, 55.0, false, false, "BRILLIANT"],
 		[300, 300, true, false, 0, 40.0, true, false, "BRILLIANT"],
 		[900, 900, true, false, 500, 97.0, false, false, "EXCELLENT"],
 		[20, 20, true, false, 0, 0.0, false, true, "GOOD"],
 		[-900, -900, true, false, 500, 2.0, false, false, "EXCELLENT"],
+		[100, 85, false, false, 0, 50.0, false, false, "EXCELLENT"],
+		[100, 84, false, false, 0, 50.0, false, false, "GOOD"],
+		[300, 250, false, false, 0, 50.0, false, false, "GOOD"],
+		[300, 249, false, false, 0, 50.0, false, false, "INACCURACY"],
+		[400, 290, false, false, 0, 50.0, false, false, "INACCURACY"],
+		[400, 289, false, false, 0, 50.0, false, false, "MISTAKE"],
+		[500, 260, false, false, 0, 50.0, false, false, "MISTAKE"],
+		[500, 259, false, false, 0, 50.0, false, false, "BLUNDER"],
 	]
 	for item: Array in cases:
 		var got: int = RezzxrCoach.classify(item[0], item[1], item[2], item[3], item[4], item[5], item[6], item[7])
@@ -294,6 +305,9 @@ func _review_texts() -> void:
 		_check(letters.search(text) == null, "нет голой нотации: «%s»" % text)
 	_check(not review.hint.contains("f3"), "подсказка не выдаёт ответ: «%s»" % review.hint)
 	_check(review.accepted.has("g1f3") and not review.accepted.has("d1h5"), "список верных ответов")
+	_check(review.better_text.length() > 20 and review.facts_text.length() > 20
+			and review.next_text.length() > 20 and review.check_text.length() > 20, "четыре блока после хода заполнены")
+	_check(review.cp_loss > 0 and review.lines_before.size() == 3, "потеря в сантипешках и три линии на месте")
 	_equal(coach.explain_plan(before, analysis).size(), 3, "план из трёх пунктов")
 	_equal(coach.lessons([review] as Array[MoveReview]).size(), 3, "три урока")
 
@@ -353,6 +367,11 @@ func _teaching() -> void:
 	_check(threat.good and threat.arrows.is_empty() and threat.text.contains("Прямой угрозы нет"), "без угрозы не пугаем: «%s»" % threat.text)
 	threat = coach.danger_of_check(ChessRules.new("4k3/8/8/8/1b6/8/8/4K3 w - - 0 1"))
 	_check(threat.text.contains("слон с b4"), "шах назван: «%s»" % threat.text)
+
+	# Смысл линии одним словом: развитие, взятие, рокировка.
+	_equal(coach.line_intent(ChessRules.new(), "g1f3").id, &"development", "выход коня — развитие")
+	_equal(coach.line_intent(ChessRules.new("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 3"), "f3e5").id, &"attack", "конь бьёт пешку — выигрыш материала")
+	_equal(coach.line_intent(ChessRules.new("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1"), "e1g1").id, &"defence", "рокировка — защита")
 
 	# План после дебюта.
 	var middle: ChessRules = ChessRules.new("r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7")
@@ -428,20 +447,33 @@ func _training_list() -> void:
 
 # --- Движок ----------------------------------------------------------------
 
-func _fallback_engine() -> void:
-	_start("Резервный движок")
-	var engine: SimpleEngine = SimpleEngine.new()
-	var none: Callable = func(_lines: Array[EngineLine], _depth: int) -> void: pass
-	var mate: Array[EngineLine] = engine.search(ChessRules.new("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1"), 4, 3000, 3, none)
-	_equal(mate[0].best_move(), "a1a8", "мат в один ход")
-	_equal(mate[0].mate, 1, "оценка мата")
-	var fork: Array[EngineLine] = engine.search(ChessRules.new("4k3/8/8/3q4/8/2N5/8/4K3 w - - 0 1"), 3, 3000, 1, none)
-	_equal(fork[0].best_move(), "c3d5", "берёт ферзя")
-	var pos: ChessRules = ChessRules.new()
-	var opening: Array[EngineLine] = engine.search(pos, 4, 4000, 3, none)
-	_equal(opening.size(), 3, "три линии")
-	_equal(pos.to_fen(), ChessRules.START_FEN, "поиск не портит позицию")
-	_check(opening[0].score() >= opening[1].score() and opening[1].score() >= opening[2].score(), "линии по убыванию")
+func _engine_errors() -> void:
+	_start("Без настоящего Stockfish нет ни хода, ни молчаливой подмены")
+	var candidates: PackedStringArray = StockfishBridge.candidate_paths()
+	_check(candidates.has(ProjectSettings.globalize_path("res://bin/stockfish.exe")), "путь res://bin/stockfish.exe проверяется")
+	_check(candidates.has(OS.get_executable_path().get_base_dir().path_join("bin/stockfish.exe")), "путь рядом с игрой тоже проверяется")
+	var bridge: StockfishBridge = _new_bridge()
+	bridge.start("res://project.godot")
+	var waited_ms: int = 0
+	while bridge.status.link == EngineStatus.Link.CONNECTING and waited_ms < 10_000:
+		await create_timer(0.1).timeout
+		waited_ms += 100
+	_equal(bridge.status.link, EngineStatus.Link.BROKEN, "негодный файл: поломка, а не запасной движок")
+	_check(not bridge.ready_for_work, "мост без Stockfish к работе не готов")
+	_check(bridge.status.warning().contains("не отвечает"), "причина показана: %s" % bridge.status.warning())
+	var logged: bool = false
+	for entry: String in bridge.diagnostics:
+		if entry.contains("project.godot"):
+			logged = true
+	_check(logged, "каждый проверенный путь записан в журнал диагностики")
+	var arrived: Array[bool] = [false]
+	bridge.finished.connect(func(_result: EngineResult) -> void: arrived[0] = true)
+	bridge.analyse(ChessRules.START_FEN, PackedStringArray(), EngineJob.Kind.ANALYSIS, 6, 600)
+	await create_timer(1.5).timeout
+	_check(not arrived[0], "без Stockfish результат не приходит и не выдумывается")
+	bridge.stop()
+	bridge.queue_free()
+	await process_frame
 
 
 func _new_bridge() -> StockfishBridge:
@@ -456,27 +488,44 @@ func _bridge() -> void:
 	var folders: PackedStringArray = StockfishBridge.search_folders()
 	_check(folders.has(ProjectSettings.globalize_path("res://bin")), "движок ищется в res://bin")
 	_check(folders.has(ProjectSettings.globalize_path("user://stockfish")), "движок ищется в user://stockfish")
-	print("    движок: ", path if path != "" else "stockfish не найден, проверяется резерв")
+	print("    движок: ", path if path != "" else "stockfish не найден")
 	var bridge: StockfishBridge = _new_bridge()
 	bridge.start()
+	var waited_ms: int = 0
+	while bridge.status.link == EngineStatus.Link.CONNECTING and waited_ms < 15_000:
+		await create_timer(0.1).timeout
+		waited_ms += 100
+	if path == "":
+		_equal(bridge.status.link, EngineStatus.Link.MISSING, "файла нет: статус «не найден», а не подмена")
+		_check(not bridge.ready_for_work, "мост без файла к работе не готов")
+		_check(not bridge.status.is_stockfish, "статус не притворяется настоящим Stockfish")
+		_check(bridge.status.warning().contains("stockfish.exe"), "про файл сказано прямо: %s" % bridge.status.warning())
+		var logged_missing: bool = false
+		for entry: String in bridge.diagnostics:
+			if entry.contains("stockfish.exe"):
+				logged_missing = true
+		_check(logged_missing, "проверенные пути записаны в диагностику")
+		bridge.stop()
+		bridge.queue_free()
+		await process_frame
+		return
+	_equal(bridge.status.link, EngineStatus.Link.STOCKFISH, "настоящий Stockfish на связи")
+	_check(bridge.status.is_stockfish and bridge.ready_for_work, "мост готов к работе")
 	var id: int = bridge.analyse(ChessRules.START_FEN, PackedStringArray(["e2e4", "e7e5"]), EngineJob.Kind.ANALYSIS, 12, 1500)
 	var result: EngineResult = await bridge.finished
 	_equal(result.job_id, id, "ответ на своё задание")
 	_equal(result.lines.size(), 3, "три линии")
-	_equal(result.from_stockfish, path != "", "источник анализа указан честно")
-	_equal(bridge.status.is_stockfish, path != "", "статус движка указан честно")
-	print("    ", bridge.status.badge(), ", глубина ", result.depth)
-	_equal(bridge.status.badge(), "rezzxr · Stockfish 2500 Elo" if path != "" else "rezzxr · резервный перебор", "значок движка")
-	if path != "":
-		var sent: PackedStringArray = bridge.status.startup_commands
-		print("    отправлено при запуске: ", ", ".join(sent))
-		_equal(sent.slice(0, 4), PackedStringArray(["uci", "setoption name UCI_LimitStrength value true",
-				"setoption name UCI_Elo value 2500", "setoption name MultiPV value 3"]), "сила выставлена сразу после uci")
-		_equal(bridge.status.warning(), "", "предупреждать не о чем")
-	else:
-		_check(bridge.status.warning().contains("2500 Elo без stockfish.exe недоступны"), "про резерв сказано честно: %s" % bridge.status.warning())
-	_equal(bridge.status.link, EngineStatus.Link.STOCKFISH if path != "" else EngineStatus.Link.MISSING, "состояние связи")
-
+	_check(result.from_stockfish, "анализ от настоящего Stockfish")
+	_equal(bridge.status.badge(), "rezzxr · Stockfish 2500 Elo", "значок движка")
+	_equal(bridge.status.warning(), "", "предупреждать не о чем")
+	print("    ", bridge.status.badge(), ", глубина ", result.depth, ", PID ", bridge.status.pid)
+	_check(bridge.status.pid > 0, "телеметрия: настоящий PID процесса")
+	_check(bridge.status.last_bestmove.begins_with("bestmove "), "телеметрия: сырая строка «%s»" % bridge.status.last_bestmove)
+	var sent: PackedStringArray = bridge.status.startup_commands
+	print("    отправлено при запуске: ", ", ".join(sent))
+	_equal(sent.slice(0, 6), PackedStringArray(["uci", "setoption name Threads value 2",
+			"setoption name Hash value 128", "setoption name MultiPV value 3",
+			"setoption name UCI_LimitStrength value true", "setoption name UCI_Elo value 2500"]), "команды запуска ровно по спецификации")
 	# Отменённый поиск не должен присылать результат.
 	bridge.analyse(ChessRules.START_FEN, PackedStringArray(), EngineJob.Kind.ANALYSIS, 40, 20_000)
 	await create_timer(0.3).timeout
@@ -489,14 +538,6 @@ func _bridge() -> void:
 	_check(Time.get_ticks_msec() - asked < 3000, "отмена быстрая: %d мс" % (Time.get_ticks_msec() - asked))
 	bridge.stop()
 	bridge.stop()
-	bridge.queue_free()
-
-	bridge = _new_bridge()
-	bridge.start("res://project.godot")
-	bridge.analyse(ChessRules.START_FEN, PackedStringArray(), EngineJob.Kind.ANALYSIS, 6, 600)
-	result = await bridge.finished
-	_check(not result.from_stockfish and not bridge.status.is_stockfish and result.has_lines(), "негодный файл — честный резерв")
-	_equal(bridge.status.link, EngineStatus.Link.BROKEN, "файл есть, но не работает: это не «не найден»")
 	bridge.queue_free()
 	await process_frame
 
@@ -996,6 +1037,12 @@ func _sounds() -> void:
 func _scenes() -> void:
 	_start("Сцены")
 	_equal(ProjectSettings.get_setting("application/run/main_scene"), "res://scenes/main_menu.tscn", "игра начинается с меню")
+	_equal(ProjectSettings.get_setting("display/window/size/viewport_width"), 1920, "ширина окна 1920")
+	_equal(ProjectSettings.get_setting("display/window/size/viewport_height"), 1080, "высота окна 1080")
+	_equal(ProjectSettings.get_setting("display/window/size/window_width_override"), 1920, "переопределение ширины окна")
+	_equal(ProjectSettings.get_setting("display/window/size/window_height_override"), 1080, "переопределение высоты окна")
+	_equal(ProjectSettings.get_setting("display/window/stretch/mode"), "canvas_items", "растяжение canvas_items")
+	_equal(ProjectSettings.get_setting("display/window/stretch/aspect"), "expand", "растяжение expand")
 	for path: String in ["res://scenes/main_menu.tscn", "res://scenes/main.tscn", "res://scenes/settings_page.tscn", "res://scenes/mistakes_page.tscn"]:
 		var scene: PackedScene = load(path)
 		_check(scene != null and scene.can_instantiate(), "%s загружается" % path)

@@ -27,6 +27,8 @@ const THREAT: Color = Color("e0553d")
 const DEFENCE: Color = Color("5aa7d6")
 const IDEA: Color = Color("8fc866")
 const NOTE: Color = Color("e3b341")
+## Оранжевая стрелка: ход ученика рядом с зелёным лучшим.
+const ORANGE: Color = Color("e8863d")
 
 ## Порядок совпадает с RezzxrCoach.Category.
 const CATEGORIES: Array[Color] = [

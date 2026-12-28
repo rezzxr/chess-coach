@@ -32,8 +32,11 @@ signal hunt_finished(success: bool, in_time: bool, gained: int)
 ## Разбор партии после блица: сколько ходов готово.
 signal postgame_progress(done: int, total: int)
 signal postgame_finished
+## Движок не отвечает или не найден: партия честно остановлена, ход не выдумывается.
+signal engine_failed(note: String)
 
-const ANALYSIS_DEPTH: int = 18
+## Разбор хода ученика: ровно глубина 14 у настоящего Stockfish («go depth 14»).
+const ANALYSIS_DEPTH: int = 14
 const ANALYSIS_TIME_MS: int = 1600
 ## Допустимая потеря шансов (в процентах), при которой решение своей ошибки засчитано.
 const TRAINING_TOLERANCE: float = 3.0
@@ -104,6 +107,7 @@ var _postgame: bool = false
 func _ready() -> void:
 	bridge.finished.connect(_on_finished)
 	bridge.progress.connect(_on_progress)
+	bridge.status_changed.connect(_on_bridge_status)
 
 
 ## Экран закрывается, а мост остаётся жить: недосчитанное этой партии ему больше не нужно.
@@ -555,16 +559,26 @@ func is_hunting() -> bool:
 	return hunt.is_running() and not is_training() and session.ply() == hunt.ply + 1
 
 
+## Настоящий Stockfish перестал отвечать посреди партии: останавливаемся и говорим, что случилось.
+func _on_bridge_status(status: EngineStatus) -> void:
+	if status.link in [EngineStatus.Link.BROKEN, EngineStatus.Link.MISSING]:
+		engine_failed.emit(status.warning())
+		if state in [State.CHECKING, State.REPLYING, State.PAUSED]:
+			_set_state(State.OVER)
+
+
 func _play_reply(result: EngineResult) -> void:
 	if state != State.REPLYING or is_training():
 		return
 	var move: int = session.position.move_from_uci(result.best_move)
 	if move == 0:
+		# Фейковый ход не подставляем: показываем причину и останавливаем партию.
 		push_error("Движок вернул невозможный ход: %s" % result.best_move)
-		var legal: PackedInt32Array = session.position.legal_moves()
-		if legal.is_empty():
-			return
-		move = legal[0]
+		var note: String = "Stockfish вернул ход «%s», которого нет среди легальных в текущей позиции. Фейковый ход подставлять не буду." % result.best_move
+		bridge.fail(note)
+		engine_failed.emit(note)
+		_set_state(State.OVER)
+		return
 	_push_reply(move)
 
 
